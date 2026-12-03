@@ -1,4 +1,5 @@
 import { bubbleModel } from "../lib/bubble.js";
+import { createNameSync } from "../lib/name_sync.js";
 
 const RULE_NAMES = {
   revisit: "다시 방문",
@@ -21,6 +22,10 @@ const REASON_NAMES = {
 };
 
 const $ = (id) => document.getElementById(id);
+const nameSync = createNameSync((name) => {
+  $("profile-name").value = name;
+});
+$("profile-name").addEventListener("input", () => nameSync.input());
 
 function fmtTime(iso) {
   const d = new Date(iso);
@@ -37,7 +42,7 @@ async function refreshStatus() {
     el.textContent = "코어에 연결되어 있지 않아요." + (st && st.lastError ? ` (${st.lastError})` : "");
     el.className = "bad";
   }
-  if (st && st.profile_name && document.activeElement !== $("profile-name")) $("profile-name").value = st.profile_name;
+  if (st) nameSync.stored(st.profile_name);
 }
 
 async function refreshLog() {
@@ -121,6 +126,8 @@ $("save-name").addEventListener("click", async () => {
     return;
   }
   const r = await chrome.runtime.sendMessage({ type: "set_profile_name", name }).catch(() => null);
+  if (r && r.ok) nameSync.saved(name);
+  else nameSync.failed();
   $("name-result").textContent = r && r.ok ? "저장했어요." : "저장하지 못했어요.";
 });
 

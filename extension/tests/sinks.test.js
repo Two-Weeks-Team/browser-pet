@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-const PAGE_SIDE = ["../content/cat.js", "../content/input.js", "../lib/bubble.js", "../lib/typing.js", "../lib/cat_state.js", "../lib/bubble_gate.js", "../lib/profile.js", "../sidepanel/sidepanel.js"];
+const PAGE_SIDE = ["../content/cat.js", "../content/input.js", "../lib/bubble.js", "../lib/typing.js", "../lib/cat_state.js", "../lib/bubble_gate.js", "../lib/profile.js", "../lib/name_sync.js", "../sidepanel/sidepanel.js"];
 const SINKS = ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "ev" + "al(", "new Function"];
 
 test("no HTML string sinks in page-facing code", () => {
