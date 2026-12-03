@@ -63,3 +63,68 @@ def test_cli_install_uninstall(tmp_path):
     r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", "uninstall", "--browser", "none",
                         "--extra-dir", str(nm)], env=env, capture_output=True, text=True)
     assert r.returncode == 0 and not (nm / "dev.memexinbrowser.relay.json").exists()
+
+
+# --- what the relay launches when the core is down ---------------------------------------------
+
+import plistlib
+
+from memex_in_browser import install_host as ih
+
+
+def _fake_app(parent: Path, name: str, bundle_id: str) -> Path:
+    app = parent / f"{name}.app"
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+    return app
+
+
+def test_default_launch_opens_the_app_by_bundle_id(tmp_path):
+    h = tmp_path / "h"
+    install_host(extension_id="e" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[tmp_path / "nm"])
+    launch = json.loads((h / "relay.json").read_text())["launch"]
+    assert launch == ["/usr/bin/open", "-g", "-b", "dev.memexinbrowser.app", "--env", f"MIB_HOME={h.absolute()}"]
+    assert ih.APP_BUNDLE_ID == "dev.memexinbrowser.app"
+
+
+def test_find_app_matches_the_bundle_id_not_the_name(tmp_path):
+    _fake_app(tmp_path, "Memex", "com.example.other")
+    broken = tmp_path / "Broken.app" / "Contents"
+    broken.mkdir(parents=True)
+    (broken / "Info.plist").write_text("<?xml version='1.0'?><plist><dict>\x01</dict></plist>")
+    assert ih.find_app([tmp_path]) is None
+    app = _fake_app(tmp_path, "Renamed", "dev.memexinbrowser.app")
+    assert ih.find_app([tmp_path / "missing", tmp_path]) == app
+
+
+def _run_cli(monkeypatch, capsys, tmp_path, *extra, app_dirs=()):
+    monkeypatch.setenv("MIB_HOME", str(tmp_path / "h"))
+    monkeypatch.setattr(ih, "APP_DIRS", tuple(str(d) for d in app_dirs))
+    rc = ih.main(["install", "--extension-id", "f" * 32, "--browser", "none", "--extra-dir", str(tmp_path / "nm"),
+                  *extra])
+    out = capsys.readouterr()
+    launch = json.loads((tmp_path / "h" / "relay.json").read_text())["launch"] if rc == 0 else None
+    return rc, out, launch
+
+
+def test_cli_without_the_app_says_so_and_names_the_dev_option(monkeypatch, capsys, tmp_path):
+    rc, out, launch = _run_cli(monkeypatch, capsys, tmp_path, app_dirs=[tmp_path / "Applications"])
+    assert rc == 0 and launch[:4] == ["/usr/bin/open", "-g", "-b", "dev.memexinbrowser.app"]
+    assert "dev.memexinbrowser.app" in out.err and "not installed" in out.err and "--dev-core" in out.err
+
+
+def test_cli_with_the_app_installed_prints_no_notice(monkeypatch, capsys, tmp_path):
+    apps = tmp_path / "Applications"
+    _fake_app(apps, "Memex in Browser", "dev.memexinbrowser.app")
+    rc, out, launch = _run_cli(monkeypatch, capsys, tmp_path, app_dirs=[apps])
+    assert rc == 0 and launch[2:4] == ["-b", "dev.memexinbrowser.app"] and out.err == ""
+
+
+def test_cli_dev_core_launches_the_cli_core_directly(monkeypatch, capsys, tmp_path):
+    rc, out, launch = _run_cli(monkeypatch, capsys, tmp_path, "--dev-core", app_dirs=[tmp_path / "Applications"])
+    assert rc == 0 and launch == [sys.executable, "-I", "-m", "memex_in_browser.cli", "run"] and out.err == ""
+
+
+def test_cli_dev_core_and_launch_json_conflict(monkeypatch, capsys, tmp_path):
+    with pytest.raises(SystemExit):
+        _run_cli(monkeypatch, capsys, tmp_path, "--dev-core", "--launch-json", '["true"]')

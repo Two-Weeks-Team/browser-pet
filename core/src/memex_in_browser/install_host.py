@@ -1,10 +1,16 @@
-"""Install or remove the native messaging host manifest and the relay wrapper."""
+"""Install or remove the native messaging host manifest and the relay wrapper.
+
+When the core is not running, the relay starts it by opening the Mac app (bundle ID
+dev.memexinbrowser.app), and the app starts the core. `--dev-core` makes the relay run the core from
+this Python environment instead, for development without the app.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import plistlib
 import re
 import shlex
 import sys
@@ -18,6 +24,35 @@ BROWSER_DIRS = {
     "chrome-for-testing": "~/Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts",
 }
 _ID = re.compile(r"[a-p]{32}")
+APP_BUNDLE_ID = "dev.memexinbrowser.app"
+APP_DIRS = ("/Applications", "~/Applications")
+
+
+def app_launch(h: Path) -> list[str]:
+    """Open the Mac app in the background with the same data folder; the app starts the core."""
+    return ["/usr/bin/open", "-g", "-b", APP_BUNDLE_ID, "--env", f"MIB_HOME={Path(h).absolute()}"]
+
+
+def dev_core_launch(python: Path) -> list[str]:
+    return [str(python), "-I", "-m", "memex_in_browser.cli", "run"]
+
+
+def find_app(dirs: Sequence[str | Path]) -> Path | None:
+    """The first *.app directly in one of dirs whose bundle ID is APP_BUNDLE_ID."""
+    for d in dirs:
+        d = Path(os.path.expanduser(str(d)))
+        try:
+            apps = sorted(d.glob("*.app"))
+        except OSError:
+            continue
+        for app in apps:
+            try:
+                info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+            except Exception:  # unreadable or malformed plist (plistlib can raise ExpatError): not ours
+                continue
+            if isinstance(info, dict) and info.get("CFBundleIdentifier") == APP_BUNDLE_ID:
+                return app
+    return None
 
 
 def _wrapper(h: Path) -> Path:
@@ -43,8 +78,9 @@ def install_host(
     python: Path,
     browsers: Sequence[str] = ("chrome",),
     extra_dirs: Sequence[Path] = (),
-    launch: Sequence[str] = (),
+    launch: Sequence[str] | None = None,
 ) -> list[Path]:
+    """launch is what the relay runs when the core is down: None opens the Mac app, () runs nothing."""
     if not _ID.fullmatch(extension_id):
         raise ValueError(f"not a Chrome extension id: {extension_id!r}")
     for b in browsers:
@@ -61,6 +97,8 @@ def install_host(
         f'exec {shlex.quote(str(Path(python).absolute()))} -I -m memex_in_browser.relay "$@"\n',
         0o755,
     )
+    if launch is None:
+        launch = app_launch(h)
     _write(h / "relay.json", json.dumps({"launch": list(launch)}, ensure_ascii=False) + "\n", 0o600)
     manifest = {
         "name": HOST_NAME,
@@ -101,14 +139,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="append", choices=[*BROWSER_DIRS, "none"],
                         help="repeatable; default chrome; 'none' writes only --extra-dir")
     parser.add_argument("--extra-dir", action="append", type=Path, default=[])
-    parser.add_argument("--launch-json", help='argv the relay runs when the core is down, e.g. ["open","-b","x"]')
+    how = parser.add_mutually_exclusive_group()
+    how.add_argument("--dev-core", action="store_true",
+                     help="development: the relay runs the core from this Python instead of opening the Mac app")
+    how.add_argument("--launch-json", help='argv the relay runs when the core is down, e.g. ["true"]')
     args = parser.parse_args(argv)
     browsers = [b for b in (args.browser or ["chrome"]) if b != "none"]
     h = home()
     if args.action == "install":
         if not args.extension_id:
             parser.error("--extension-id is required for install")
-        launch = json.loads(args.launch_json) if args.launch_json else [sys.executable, "-I", "-m", "memex_in_browser.cli", "run"]
+        if args.launch_json:
+            launch = json.loads(args.launch_json)
+        elif args.dev_core:
+            launch = dev_core_launch(Path(sys.executable))
+        else:
+            launch = None  # open the Mac app
+            if find_app(APP_DIRS) is None:
+                print(f"note: the Mac app ({APP_BUNDLE_ID}) is not installed in {' or '.join(APP_DIRS)}. "
+                      "The relay will open it once it is installed (scripts/build_app.sh builds it). "
+                      "To run the core from this checkout instead, install with --dev-core.", file=sys.stderr)
         try:
             paths = install_host(extension_id=args.extension_id, h=h, python=Path(sys.executable),
                                  browsers=browsers, extra_dirs=args.extra_dir, launch=launch)
