@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Browser Pet",
+  "name": "Memex in Browser",
   "version": "0.1.0",
   "description": "브라우저 구석의 고양이가 기록에 근거가 있을 때만 말해요. 기록은 이 Mac에만 남아요.",
   "minimum_chrome_version": "116",
@@ -18,7 +18,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Browser Pet"
+    "default_title": "Memex in Browser"
   },
   "content_scripts": [
     {
@@ -27,7 +27,7 @@
         "https://*/*"
       ],
       "js": [
-        "content/pet.js"
+        "content/cat.js"
       ],
       "run_at": "document_idle"
     }
@@ -42,7 +42,7 @@
         "assets/cat-placeholder.svg",
         "lib/bubble.js",
         "lib/typing.js",
-        "lib/pet_state.js"
+        "lib/cat_state.js"
       ],
       "matches": [
         "http://*/*",

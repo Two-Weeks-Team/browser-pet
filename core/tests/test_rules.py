@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from browserpet.rules import (
+from memex_in_browser.rules import (
     RULES,
     Link,
     MissingFacts,

@@ -23,10 +23,10 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import BrowserContext, Page, sync_playwright
 
-from browserpet.cli import CoreUnavailable, request
-from browserpet.extid import extension_id
-from browserpet.install_host import install_host, uninstall_host
-from browserpet.paths import db_path, socket_path
+from memex_in_browser.cli import CoreUnavailable, request
+from memex_in_browser.extid import extension_id
+from memex_in_browser.install_host import install_host, uninstall_host
+from memex_in_browser.paths import db_path, socket_path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "extension"
@@ -37,8 +37,8 @@ PROFILES = ("A", "B", "C")
 # <user-data-dir>/NativeMessagingHosts), "browser" (only the per-browser folders in ~/Library) or "both".
 # Measured on macOS 27.2 with Playwright's Chrome for Testing: with --user-data-dir the browser reads only
 # <user-data-dir>/NativeMessagingHosts; "browser" alone does not connect. See docs/M1_ACCEPTANCE.md.
-NM_MODE = os.environ.get("BP_E2E_NM", "user-data")
-HEADLESS = os.environ.get("BP_E2E_HEADED") != "1"
+NM_MODE = os.environ.get("MIB_E2E_NM", "user-data")
+HEADLESS = os.environ.get("MIB_E2E_HEADED") != "1"
 
 
 def wait(pred, timeout: float, interval: float = 0.1):
@@ -89,9 +89,9 @@ class Env:
 
 
 def start_core(h: Path, log: Path) -> subprocess.Popen:
-    env = dict(os.environ, BROWSERPET_HOME=str(h))
+    env = dict(os.environ, MIB_HOME=str(h))
     out = open(log, "ab")
-    p = subprocess.Popen([sys.executable, "-m", "browserpet.cli", "run"], env=env, stdout=out, stderr=out)
+    p = subprocess.Popen([sys.executable, "-m", "memex_in_browser.cli", "run"], env=env, stdout=out, stderr=out)
 
     def up():
         try:
@@ -148,7 +148,7 @@ def env():
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     for stale in ("relay.log", "nm_paths.json"):
         (ARTIFACTS / stale).unlink(missing_ok=True)
-    h = Path(tempfile.mkdtemp(prefix="bp-e2e-", dir="/tmp"))
+    h = Path(tempfile.mkdtemp(prefix="mib-e2e-", dir="/tmp"))
     ext_id = extension_id(json.loads((EXT / "manifest.json").read_text())["key"])
     server = ThreadingHTTPServer(("127.0.0.1", 0), _PageHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()

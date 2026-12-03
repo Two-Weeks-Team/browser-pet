@@ -11,7 +11,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-HOST_NAME = "dev.browserpet.relay"
+HOST_NAME = "dev.memexinbrowser.relay"
 BROWSER_DIRS = {
     "chrome": "~/Library/Application Support/Google/Chrome/NativeMessagingHosts",
     "chromium": "~/Library/Application Support/Chromium/NativeMessagingHosts",
@@ -21,7 +21,7 @@ _ID = re.compile(r"[a-p]{32}")
 
 
 def _wrapper(h: Path) -> Path:
-    return Path(h) / "bin" / "browserpet-relay"
+    return Path(h) / "bin" / "mib-relay"
 
 
 def _manifest_dirs(browsers: Sequence[str], extra_dirs: Sequence[Path]) -> list[Path]:
@@ -57,14 +57,14 @@ def install_host(
     _write(
         wrapper,
         "#!/bin/sh\n"
-        f"export BROWSERPET_HOME={shlex.quote(str(h))}\n"
-        f'exec {shlex.quote(str(Path(python).absolute()))} -m browserpet.relay "$@"\n',
+        f"export MIB_HOME={shlex.quote(str(h))}\n"
+        f'exec {shlex.quote(str(Path(python).absolute()))} -m memex_in_browser.relay "$@"\n',
         0o755,
     )
     _write(h / "relay.json", json.dumps({"launch": list(launch)}, ensure_ascii=False) + "\n", 0o600)
     manifest = {
         "name": HOST_NAME,
-        "description": "Browser Pet relay to the core on this Mac",
+        "description": "Memex in Browser relay to the core on this Mac",
         "path": str(wrapper),
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{extension_id}/"],
@@ -95,7 +95,7 @@ def uninstall_host(*, h: Path, browsers: Sequence[str] = ("chrome",), extra_dirs
 def main(argv: list[str] | None = None) -> int:
     from .paths import home
 
-    parser = argparse.ArgumentParser(prog="python -m browserpet.install_host")
+    parser = argparse.ArgumentParser(prog="python -m memex_in_browser.install_host")
     parser.add_argument("action", choices=["install", "uninstall"])
     parser.add_argument("--extension-id")
     parser.add_argument("--browser", action="append", choices=[*BROWSER_DIRS, "none"],
@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "install":
         if not args.extension_id:
             parser.error("--extension-id is required for install")
-        launch = json.loads(args.launch_json) if args.launch_json else [sys.executable, "-m", "browserpet.cli", "run"]
+        launch = json.loads(args.launch_json) if args.launch_json else [sys.executable, "-m", "memex_in_browser.cli", "run"]
         try:
             paths = install_host(extension_id=args.extension_id, h=h, python=Path(sys.executable),
                                  browsers=browsers, extra_dirs=args.extra_dir, launch=launch)

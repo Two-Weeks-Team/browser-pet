@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from browserpet.rules import Link, evidence_key, normalize_url
-from browserpet.store import Store
+from memex_in_browser.rules import Link, evidence_key, normalize_url
+from memex_in_browser.store import Store
 
 T0 = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 

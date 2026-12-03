@@ -1,4 +1,4 @@
-"""The speech arbiter: the only place that decides whether the pet speaks.
+"""The speech arbiter: the only place that decides whether the cat speaks.
 
 `decide` is a pure function. It reads the clock only through `now` and history only
 through `HistoryView`; the caller writes the decision to the speech log.

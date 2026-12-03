@@ -4,9 +4,9 @@ from types import MappingProxyType
 
 import pytest
 
-from browserpet.arbiter import Candidate, Outcome, decide
-from browserpet.soul import RuleConfig, parse_soul, default_soul_text
-from browserpet.store import Store
+from memex_in_browser.arbiter import Candidate, Outcome, decide
+from memex_in_browser.soul import RuleConfig, parse_soul, default_soul_text
+from memex_in_browser.store import Store
 
 T0 = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)
 

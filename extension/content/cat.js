@@ -1,14 +1,14 @@
-// Content script: draws the pet in a closed shadow root and reports tab state.
+// Content script: draws the cat companion in a closed shadow root and reports tab state.
 // Content scripts cannot use static imports, so the pure modules are loaded with import().
 // Page text and form values are never read; bubble text goes in with textContent only.
 
 (async () => {
-  if (globalThis.__browserPetLoaded) return;
-  globalThis.__browserPetLoaded = true;
+  if (globalThis.__mibCatLoaded) return;
+  globalThis.__mibCatLoaded = true;
 
   const url = (p) => chrome.runtime.getURL(p);
   const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createTypingTracker }] = await Promise.all([
-    import(url("lib/pet_state.js")),
+    import(url("lib/cat_state.js")),
     import(url("lib/bubble.js")),
     import(url("lib/typing.js")),
   ]);
@@ -28,7 +28,7 @@
   };
 
   // ---- DOM (closed shadow root, styles stay inside) ----
-  const host = document.createElement("browser-pet-root");
+  const host = document.createElement("memex-in-browser-root");
   const shadow = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
   style.textContent = `
@@ -43,21 +43,21 @@
     .bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
     .bubble ul { margin: 6px 0 0; padding: 0 0 0 16px; }
     .bubble a { color: #0a58ca; overflow-wrap: anywhere; }
-    .pet { position: relative; width: 64px; height: 64px; border-radius: 50%; background: #fff; border: 1px solid #d2d2d7;
+    .cat { position: relative; width: 64px; height: 64px; border-radius: 50%; background: #fff; border: 1px solid #d2d2d7;
            box-shadow: 0 2px 8px rgba(0,0,0,.12); cursor: grab; touch-action: none; padding: 0; }
-    .pet:focus-visible { outline: 2px solid #0a58ca; outline-offset: 2px; }
-    .pet img { width: 56px; height: 56px; margin: 4px; pointer-events: none; user-select: none; }
-    .wrap[data-state="not_recording"] .pet img { opacity: .45; filter: grayscale(1); }
-    .wrap[data-state="recording"] .pet { border-color: #c0392b; }
+    .cat:focus-visible { outline: 2px solid #0a58ca; outline-offset: 2px; }
+    .cat img { width: 56px; height: 56px; margin: 4px; pointer-events: none; user-select: none; }
+    .wrap[data-state="not_recording"] .cat img { opacity: .45; filter: grayscale(1); }
+    .wrap[data-state="recording"] .cat { border-color: #c0392b; }
     .dot { display: none; position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%;
            background: #e67e22; border: 2px solid #fff; }
     .wrap[data-state="dot"] .dot { display: block; }
     .close { display: none; position: absolute; top: -6px; left: -6px; width: 22px; height: 22px; border-radius: 50%;
              border: 1px solid #d2d2d7; background: #fff; color: #1d1d1f; font-size: 13px; line-height: 18px; cursor: pointer; padding: 0; }
-    .pet:hover .close, .pet:focus-within .close, .close:focus-visible { display: block; }
+    .cat:hover .close, .cat:focus-within .close, .close:focus-visible { display: block; }
     @media (prefers-color-scheme: dark) {
       .wrap { color: #f5f5f7; }
-      .bubble, .pet, .close { background: #1d1d1f; border-color: #424245; color: #f5f5f7; }
+      .bubble, .cat, .close { background: #1d1d1f; border-color: #424245; color: #f5f5f7; }
       .bubble a { color: #6cb4ff; }
     }
   `;
@@ -67,10 +67,10 @@
   bubble.className = "bubble";
   bubble.setAttribute("role", "status");
   bubble.setAttribute("aria-live", "polite");
-  const pet = document.createElement("div");
-  pet.className = "pet";
-  pet.setAttribute("role", "button");
-  pet.tabIndex = 0;
+  const cat = document.createElement("div");
+  cat.className = "cat";
+  cat.setAttribute("role", "button");
+  cat.tabIndex = 0;
   const img = document.createElement("img");
   img.src = url("assets/cat-placeholder.svg");
   img.alt = "";
@@ -80,9 +80,9 @@
   close.className = "close";
   close.type = "button";
   close.textContent = "×";
-  close.setAttribute("aria-label", "이 사이트에서 펫 숨기기");
-  pet.append(img, dot, close);
-  wrap.append(bubble, pet);
+  close.setAttribute("aria-label", "이 사이트에서 고양이 숨기기");
+  cat.append(img, dot, close);
+  wrap.append(bubble, cat);
   shadow.append(style, wrap);
   document.documentElement.appendChild(host);
 
@@ -112,7 +112,7 @@
 
   function render() {
     wrap.dataset.state = state.name;
-    pet.setAttribute("aria-label", `Browser Pet 고양이: ${STATE_LABEL[state.name] || state.name}`);
+    cat.setAttribute("aria-label", `Memex in Browser 고양이: ${STATE_LABEL[state.name] || state.name}`);
     if (state.name === "bubble") {
       const model = bubbleModel(state);
       const p = document.createElement("p");
@@ -199,18 +199,18 @@
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "resync") reportTab();
-    else if (msg.type === "speak" || msg.type === "dot" || msg.type === "pet_state") dispatch(msg);
+    else if (msg.type === "speak" || msg.type === "dot" || msg.type === "cat_state") dispatch(msg);
   });
 
   // ---- drag, click, hide ----
   let drag = null;
-  pet.addEventListener("pointerdown", (e) => {
+  cat.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.composedPath().includes(close)) return;
     const r = wrap.getBoundingClientRect();
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: r.left, top: r.top, moved: false };
-    pet.setPointerCapture(e.pointerId);
+    cat.setPointerCapture(e.pointerId);
   });
-  pet.addEventListener("pointermove", (e) => {
+  cat.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
@@ -218,7 +218,7 @@
     drag.moved = true;
     applyPos({ left: drag.left + dx, top: drag.top + dy });
   });
-  pet.addEventListener("pointerup", (e) => {
+  cat.addEventListener("pointerup", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
     const moved = drag.moved;
     drag = null;
@@ -229,18 +229,18 @@
       activate();
     }
   });
-  pet.addEventListener("pointercancel", () => {
+  cat.addEventListener("pointercancel", () => {
     drag = null;
   });
-  pet.addEventListener("keydown", (e) => {
-    if ((e.key === "Enter" || e.key === " ") && e.target === pet) {
+  cat.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target === cat) {
       e.preventDefault();
       activate();
     }
   });
 
   function activate() {
-    if (state.name === "dot") dispatch({ type: "pet_click" });
+    if (state.name === "dot") dispatch({ type: "cat_click" });
     send({ type: "open_panel" });
   }
 

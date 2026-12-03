@@ -144,7 +144,7 @@ def load_soul(path: Path) -> Soul:
 
 
 def default_soul_text() -> str:
-    return resources.files("browserpet").joinpath("default_soul.md").read_text(encoding="utf-8")
+    return resources.files("memex_in_browser").joinpath("default_soul.md").read_text(encoding="utf-8")
 
 
 def ensure_soul(h: Path) -> Path:

@@ -1,4 +1,4 @@
-"""Locations inside the Browser Pet data folder."""
+"""Locations inside the Memex in Browser data folder."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ def _ensure_private_dir(p: Path) -> Path:
 
 
 def home() -> Path:
-    """Data folder: $BROWSERPET_HOME, else ~/Library/Application Support/BrowserPet (mode 0700)."""
-    env = os.environ.get("BROWSERPET_HOME")
-    p = Path(env).expanduser() if env else Path.home() / "Library" / "Application Support" / "BrowserPet"
+    """Data folder: $MIB_HOME, else ~/Library/Application Support/MemexInBrowser (mode 0700)."""
+    env = os.environ.get("MIB_HOME")
+    p = Path(env).expanduser() if env else Path.home() / "Library" / "Application Support" / "MemexInBrowser"
     return _ensure_private_dir(p)
 
 
@@ -39,7 +39,7 @@ def lock_path(h: Path) -> Path:
 
 
 def db_path(h: Path) -> Path:
-    return Path(h) / "browserpet.sqlite3"
+    return Path(h) / "memex-in-browser.sqlite3"
 
 
 def soul_path(h: Path) -> Path:

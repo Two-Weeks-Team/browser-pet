@@ -1,4 +1,4 @@
-// Pure pet state transitions. The content script renders whatever this returns.
+// Pure cat state transitions. The content script renders whatever this returns.
 
 export const STATES = ["idle", "recording", "not_recording", "bubble", "dot"];
 const BASE_STATES = new Set(["idle", "recording", "not_recording"]);
@@ -26,7 +26,7 @@ export function reduce(state, event) {
     case "dot":
       if (state.name === "bubble") return state; // a bubble on screen wins; the dot is in the log
       return withMessage(state, "dot", event);
-    case "pet_state": {
+    case "cat_state": {
       if (!BASE_STATES.has(event.state)) return state;
       if (state.name === "bubble" || state.name === "dot") return { ...state, base: event.state };
       return { ...state, name: event.state, base: event.state };
@@ -35,7 +35,7 @@ export function reduce(state, event) {
       if (state.name !== "bubble") return state;
       if (event.utterance_id != null && event.utterance_id !== state.utteranceId) return state;
       return { ...state, name: state.base, text: null, links: [], utteranceId: null };
-    case "pet_click":
+    case "cat_click":
       if (state.name !== "dot") return state;
       return { ...state, name: "bubble" };
     default:

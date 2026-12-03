@@ -3,15 +3,15 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "browserpet"
+name = "memex-in-browser"
 version = "0.1.0"
-description = "Browser Pet core: soul, speech arbiter, speech log and native messaging relay"
+description = "Memex in Browser core: soul, speech arbiter, speech log and native messaging relay"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
 dependencies = ["PyYAML==6.0.2"]
 
 [project.scripts]
-browserpet-core = "browserpet.cli:main"
+mib = "memex_in_browser.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest==8.3.4", "pytest-asyncio==0.25.0"]
@@ -21,7 +21,7 @@ e2e = ["playwright==1.65.3", "pytest-playwright==0.10.0"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-browserpet = ["default_soul.md"]
+memex_in_browser = ["default_soul.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -1,4 +1,4 @@
-"""browserpet-core: run the core, or talk to a running one."""
+"""mib: run the core, or talk to a running one."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def _run(h: Path) -> int:
     try:
         asyncio.run(main())
     except AlreadyRunning:
-        print("browserpet-core: already running", file=sys.stderr)
+        print("mib: already running", file=sys.stderr)
         return EXIT_ALREADY_RUNNING
     except asyncio.CancelledError:
         pass
@@ -83,7 +83,7 @@ def _print_status(st: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="browserpet-core")
+    parser = argparse.ArgumentParser(prog="mib")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run", help="run the core in the foreground")
     p_status = sub.add_parser("status", help="show the running core's status")
@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(d, ensure_ascii=False))
             return 0
     except CoreUnavailable as e:
-        print(f"browserpet-core: {e}", file=sys.stderr)
+        print(f"mib: {e}", file=sys.stderr)
         return 1
     return 2
 

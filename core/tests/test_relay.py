@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from browserpet.paths import socket_path
+from memex_in_browser.paths import socket_path
 
-RELAY = [sys.executable, "-m", "browserpet.relay"]
+RELAY = [sys.executable, "-m", "memex_in_browser.relay"]
 
 
 def frame(msg: dict) -> bytes:
@@ -30,7 +30,7 @@ def read_frame(stream) -> dict:
 
 @pytest.fixture
 def tmp_home():
-    h = Path(tempfile.mkdtemp(prefix="bp-", dir="/tmp"))
+    h = Path(tempfile.mkdtemp(prefix="mib-", dir="/tmp"))
     yield h
     shutil.rmtree(h, ignore_errors=True)
 
@@ -75,7 +75,7 @@ def fake_core(tmp_home):
 
 
 def start_relay(h: Path):
-    env = dict(os.environ, BROWSERPET_HOME=str(h))
+    env = dict(os.environ, MIB_HOME=str(h))
     return subprocess.Popen(RELAY + ["chrome-extension://" + "a" * 32 + "/"], env=env, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
@@ -149,7 +149,7 @@ def _core_pid(h: Path):
 
 
 def test_relay_launches_core_when_absent(tmp_home):
-    (tmp_home / "relay.json").write_text(json.dumps({"launch": [sys.executable, "-m", "browserpet.cli", "run"]}))
+    (tmp_home / "relay.json").write_text(json.dumps({"launch": [sys.executable, "-m", "memex_in_browser.cli", "run"]}))
     p = start_relay(tmp_home)
     try:
         p.stdin.write(frame({"type": "hello", "client": "cli", "protocol": 1}) + frame({"type": "status"}))

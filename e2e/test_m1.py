@@ -6,8 +6,8 @@ import json
 import signal
 import time
 
-from browserpet.paths import socket_path, soul_path
-from browserpet.soul import default_soul_text
+from memex_in_browser.paths import socket_path, soul_path
+from memex_in_browser.soul import default_soul_text
 
 from conftest import (
     ARTIFACTS,
@@ -64,7 +64,7 @@ def test_c4_hourly_cap_dot(env):
     assert [d["outcome"] for d in decisions] == ["bubble"] * 3 + ["dot"] * 2
     time.sleep(1.0)
     pages[3].screenshot(path=str(ARTIFACTS / "c4.png"))
-    # A dot is not shown text until the pet is pressed; pressing it opens the same text as a bubble.
+    # A dot is not shown text until the cat is pressed; pressing it opens the same text as a bubble.
     dot_id = decisions[3]["utterance_id"]
     assert shown_at(env, dot_id) is None
     vp = pages[3].viewport_size
@@ -145,8 +145,8 @@ def test_markup_in_title_not_executed(env):
     assert page.evaluate("window.__pwned") is None
     # The page cannot reach into the closed shadow root, and no <img> was injected anywhere.
     assert page.evaluate("document.querySelectorAll('img[src=x]').length") == 0
-    assert page.evaluate("document.querySelector('browser-pet-root') !== null")
-    assert page.evaluate("document.querySelector('browser-pet-root').shadowRoot") is None
+    assert page.evaluate("document.querySelector('memex-in-browser-root') !== null")
+    assert page.evaluate("document.querySelector('memex-in-browser-root').shadowRoot") is None
     page.screenshot(path=str(ARTIFACTS / "markup.png"))
     sw = env.contexts["C"].service_workers[0]
     assert sw.evaluate("typeof self.__pwned") == "undefined"

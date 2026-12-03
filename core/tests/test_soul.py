@@ -2,10 +2,10 @@ from importlib import resources
 
 import pytest
 
-from browserpet.paths import soul_path
-from browserpet.soul import SoulError, ensure_soul, load_soul, parse_soul
+from memex_in_browser.paths import soul_path
+from memex_in_browser.soul import SoulError, ensure_soul, load_soul, parse_soul
 
-DEFAULT_TEXT = resources.files("browserpet").joinpath("default_soul.md").read_text(encoding="utf-8")
+DEFAULT_TEXT = resources.files("memex_in_browser").joinpath("default_soul.md").read_text(encoding="utf-8")
 
 
 def test_default_soul_parses():

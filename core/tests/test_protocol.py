@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from browserpet.protocol import MAX_TO_EXTENSION, PROTOCOL, FrameTooLarge, encode, read_frame
+from memex_in_browser.protocol import MAX_TO_EXTENSION, PROTOCOL, FrameTooLarge, encode, read_frame
 
 
 async def read_back(data: bytes, limit=None):

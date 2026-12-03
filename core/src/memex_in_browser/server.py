@@ -291,7 +291,7 @@ class Core:
         self.conns.add(conn)
         await conn.send({"type": "welcome", "device_id": self.device_id, "soul_name": self.soul.name,
                          "protocol": PROTOCOL})
-        await conn.send({"type": "pet_state", "tab_id": None, "state": "idle"})
+        await conn.send({"type": "cat_state", "tab_id": None, "state": "idle"})
         return True
 
     async def _dispatch(self, conn: Conn, kind: Any, msg: dict) -> None:

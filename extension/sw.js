@@ -1,7 +1,7 @@
 // Service worker: one native messaging port to the core per profile.
 // It forwards tab state from content scripts to the core and speech from the core to tabs.
 
-const HOST = "dev.browserpet.relay";
+const HOST = "dev.memexinbrowser.relay";
 const PROTOCOL = 1;
 const BACKOFF_S = [1, 2, 4, 8, 16, 30];
 const EXT_VERSION = chrome.runtime.getManifest().version;
@@ -79,7 +79,7 @@ function onDisconnect() {
   for (const [, respond] of pending) respond({ type: "error", code: "core_disconnected", message: "코어와 연결이 끊겼어요." });
   pending.clear();
   publishStatus();
-  toAllTabs({ type: "pet_state", state: "not_recording" });
+  toAllTabs({ type: "cat_state", state: "not_recording" });
   scheduleReconnect();
 }
 
@@ -98,7 +98,7 @@ async function onCoreMessage(msg) {
     case "dot":
       if (Number.isInteger(msg.tab_id)) await toTab(msg.tab_id, msg);
       break;
-    case "pet_state":
+    case "cat_state":
       if (Number.isInteger(msg.tab_id)) await toTab(msg.tab_id, msg);
       else await toAllTabs(msg);
       break;
@@ -142,7 +142,7 @@ async function connect() {
     lastError = String(e && e.message ? e.message : e);
     port = null;
     publishStatus();
-    toAllTabs({ type: "pet_state", state: "not_recording" });
+    toAllTabs({ type: "cat_state", state: "not_recording" });
     scheduleReconnect();
     return;
   }

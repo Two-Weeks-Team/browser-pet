@@ -3,7 +3,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from browserpet.extid import extension_id
+from memex_in_browser.extid import extension_id
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

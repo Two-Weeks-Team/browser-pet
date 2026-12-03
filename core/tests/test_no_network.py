@@ -3,7 +3,7 @@
 import ast
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "browserpet"
+SRC = Path(__file__).resolve().parents[1] / "src" / "memex_in_browser"
 FORBIDDEN = {"http", "urllib.request", "urllib3", "requests", "httpx", "aiohttp", "ssl", "ftplib", "smtplib",
              "telnetlib", "xmlrpc", "socketserver", "webbrowser"}
 

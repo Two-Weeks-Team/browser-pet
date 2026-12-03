@@ -6,19 +6,19 @@ from pathlib import Path
 
 import pytest
 
-from browserpet.install_host import HOST_NAME, install_host, uninstall_host
+from memex_in_browser.install_host import HOST_NAME, install_host, uninstall_host
 
 
 def test_install_writes_manifest_and_wrapper(tmp_path):
     paths = install_host(extension_id="a" * 32, h=tmp_path / "h", python=Path(sys.executable), browsers=(),
                          extra_dirs=[tmp_path / "nm"])
-    m = json.loads((tmp_path / "nm" / "dev.browserpet.relay.json").read_text())
+    m = json.loads((tmp_path / "nm" / "dev.memexinbrowser.relay.json").read_text())
     assert m["allowed_origins"] == ["chrome-extension://" + "a" * 32 + "/"] and m["type"] == "stdio"
-    assert os.access(m["path"], os.X_OK) and m["name"] == HOST_NAME == "dev.browserpet.relay"
+    assert os.access(m["path"], os.X_OK) and m["name"] == HOST_NAME == "dev.memexinbrowser.relay"
     assert Path(m["path"]).is_absolute() and m["description"]
-    assert tmp_path / "nm" / "dev.browserpet.relay.json" in paths
+    assert tmp_path / "nm" / "dev.memexinbrowser.relay.json" in paths
     uninstall_host(h=tmp_path / "h", browsers=(), extra_dirs=[tmp_path / "nm"])
-    assert not (tmp_path / "nm" / "dev.browserpet.relay.json").exists()
+    assert not (tmp_path / "nm" / "dev.memexinbrowser.relay.json").exists()
     assert not Path(m["path"]).exists()
 
 
@@ -26,11 +26,11 @@ def test_wrapper_exports_home_and_runs_relay(tmp_path):
     h = tmp_path / "it's home"
     install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[tmp_path / "nm"],
                  launch=["false"])
-    wrapper = (h / "bin" / "browserpet-relay").read_text()
-    assert wrapper.startswith("#!/bin/sh\n") and "-m browserpet.relay" in wrapper
+    wrapper = (h / "bin" / "mib-relay").read_text()
+    assert wrapper.startswith("#!/bin/sh\n") and "-m memex_in_browser.relay" in wrapper
     assert json.loads((h / "relay.json").read_text()) == {"launch": ["false"]}
-    # The wrapper really sets BROWSERPET_HOME, even with a quote in the path.
-    out = subprocess.run(["/bin/sh", "-c", wrapper.replace("exec ", "echo \"$BROWSERPET_HOME\" #", 1)],
+    # The wrapper really sets MIB_HOME, even with a quote in the path.
+    out = subprocess.run(["/bin/sh", "-c", wrapper.replace("exec ", "echo \"$MIB_HOME\" #", 1)],
                          capture_output=True, text=True)
     assert out.stdout.strip() == str(h)
 
@@ -54,12 +54,12 @@ def test_bad_extension_id_rejected(tmp_path):
 
 
 def test_cli_install_uninstall(tmp_path):
-    env = dict(os.environ, BROWSERPET_HOME=str(tmp_path / "h"))
+    env = dict(os.environ, MIB_HOME=str(tmp_path / "h"))
     nm = tmp_path / "nm"
-    r = subprocess.run([sys.executable, "-m", "browserpet.install_host", "install", "--extension-id", "d" * 32,
+    r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", "install", "--extension-id", "d" * 32,
                         "--browser", "none", "--extra-dir", str(nm)], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    assert (nm / "dev.browserpet.relay.json").exists() and str(nm) in r.stdout
-    r = subprocess.run([sys.executable, "-m", "browserpet.install_host", "uninstall", "--browser", "none",
+    assert (nm / "dev.memexinbrowser.relay.json").exists() and str(nm) in r.stdout
+    r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", "uninstall", "--browser", "none",
                         "--extra-dir", str(nm)], env=env, capture_output=True, text=True)
-    assert r.returncode == 0 and not (nm / "dev.browserpet.relay.json").exists()
+    assert r.returncode == 0 and not (nm / "dev.memexinbrowser.relay.json").exists()

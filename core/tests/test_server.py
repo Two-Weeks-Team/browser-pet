@@ -14,12 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from browserpet.paths import db_path, socket_path, soul_path
-from browserpet.protocol import encode, read_frame
-from browserpet.server import serve
-from browserpet.soul import default_soul_text
+from memex_in_browser.paths import db_path, socket_path, soul_path
+from memex_in_browser.protocol import encode, read_frame
+from memex_in_browser.server import serve
+from memex_in_browser.soul import default_soul_text
 
-CORE = [sys.executable, "-m", "browserpet.cli"]
+CORE = [sys.executable, "-m", "memex_in_browser.cli"]
 NEW_TEMPLATE = "{when}에 '{profile_name}'에서 {minutes}분 봤어요."
 
 
@@ -33,7 +33,7 @@ def revisit(page="https://a.example/x", ev="e1", profile="p0"):
 
 @pytest.fixture
 def tmp_home():
-    h = Path(tempfile.mkdtemp(prefix="bp-", dir="/tmp"))
+    h = Path(tempfile.mkdtemp(prefix="mib-", dir="/tmp"))
     yield h
     shutil.rmtree(h, ignore_errors=True)
 
@@ -147,7 +147,7 @@ async def test_stale_socket_removed(tmp_home):
 
 
 async def test_second_serve_in_process_refused(core):
-    from browserpet.server import AlreadyRunning
+    from memex_in_browser.server import AlreadyRunning
 
     with pytest.raises(AlreadyRunning):
         await serve(core)
@@ -318,7 +318,7 @@ async def test_bad_frame_closes_only_that_connection(core):
 
 @pytest.fixture
 def running_core(tmp_home):
-    env = dict(os.environ, BROWSERPET_HOME=str(tmp_home))
+    env = dict(os.environ, MIB_HOME=str(tmp_home))
     p = subprocess.Popen([*CORE, "run"], env=env, stderr=subprocess.PIPE)
     t0 = time.monotonic()
     while subprocess.run([*CORE, "status", "--json"], env=env, capture_output=True).returncode != 0:
@@ -354,6 +354,6 @@ def test_cli_status_inject_and_paths(running_core, tmp_path):
 
 
 def test_status_when_not_running(tmp_home):
-    env = dict(os.environ, BROWSERPET_HOME=str(tmp_home))
+    env = dict(os.environ, MIB_HOME=str(tmp_home))
     r = subprocess.run([*CORE, "status"], env=env, capture_output=True, text=True)
     assert r.returncode == 1 and "not running" in r.stderr

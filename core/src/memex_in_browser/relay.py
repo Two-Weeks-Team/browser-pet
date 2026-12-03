@@ -23,8 +23,8 @@ CHUNK = 65536
 
 
 def _home() -> Path:
-    env = os.environ.get("BROWSERPET_HOME")
-    return Path(env) if env else Path.home() / "Library" / "Application Support" / "BrowserPet"
+    env = os.environ.get("MIB_HOME")
+    return Path(env) if env else Path.home() / "Library" / "Application Support" / "MemexInBrowser"
 
 
 class _Log:
