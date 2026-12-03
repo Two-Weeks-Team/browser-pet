@@ -1,5 +1,7 @@
 // Content script: reports only that the user is typing, as "input happened now". It never reads
-// what is typed. It runs apart from the cat, so typing still counts on sites where the cat is hidden.
+// what is typed. It runs apart from the cat, so typing still counts on sites where the cat is hidden,
+// and in every frame (all_frames, match_about_blank), so typing inside an iframe editor counts too.
+// The cat itself stays in the top frame only.
 
 (async () => {
   if (globalThis.__mibInputLoaded) return;

@@ -158,6 +158,25 @@ def test_typing_lapses_when_the_tab_leaves_the_page(env):
     page.close()
 
 
+def test_typing_in_an_iframe_defers(env):
+    page = env.open("A", "iframe-typing")
+    page.evaluate("""() => {
+        const f = document.createElement('iframe');
+        f.id = 'editor';
+        f.srcdoc = '<textarea id="inner"></textarea>';
+        document.body.append(f);
+    }""")
+    inner = page.frame_locator("#editor").locator("#inner")
+    inner.wait_for()
+    time.sleep(0.8)  # let the frame's content script start
+    inner.click()
+    page.keyboard.type("synthetic note", delay=30)
+    d = inject(env, rule="revisit", profile="A", page=env.page_url("iframe-typing"), evidence_ids=["iframe-typing"],
+               facts=revisit_facts())
+    assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    page.close()
+
+
 def test_markup_in_title_not_executed(env):
     page = env.open("C", "markup")
     d = inject(env, rule="revisit", profile="C", page=env.page_url("markup"), evidence_ids=["visit-markup"],

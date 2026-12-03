@@ -30,3 +30,12 @@ test("manifest: MV3, history optional only, no incognito, fixed key", () => {
   assert.match(m.key, /^[A-Za-z0-9+/=]{300,}$/);
   assert.equal(m.version, "0.1.0");
 });
+
+test("manifest: the typing script runs in every frame, the cat only in the top frame", () => {
+  const m = JSON.parse(read("../manifest.json"));
+  const cat = m.content_scripts.find((c) => c.js.includes("content/cat.js"));
+  const input = m.content_scripts.find((c) => c.js.includes("content/input.js"));
+  assert.equal(cat.all_frames ?? false, false);
+  assert.equal(input.all_frames, true);
+  assert.equal(input.match_about_blank, true);
+});
