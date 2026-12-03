@@ -688,6 +688,15 @@ def _bad_journals(h: Path, a: Path, work: Path) -> dict[str, object]:
         "an entry of three": {"files": [[manifest, None, None]], "relay": None},
         "files is an object": {"files": {manifest: None}, "relay": None},
         "relay is not text": {"files": [], "relay": 7},
+        # The installed manifest marked as new, with relay text install would never write: taken as "not done",
+        # this would remove the manifest, and then the uninstall the wrapper.
+        "relay text that is not JSON": {"files": [[manifest, None]], "relay": "not valid relay JSON"},
+        "relay text with launch not a list": {"files": [[manifest, None]],
+                                              "relay": json.dumps({"launch": 1, "manifests": []})},
+        "relay text with an unknown key": {"files": [[manifest, None]],
+                                           "relay": json.dumps({"launch": [], "manifests": [], "extra": 1})},
+        "relay text with a relative manifest": {"files": [[manifest, None]],
+                                                "relay": json.dumps({"launch": [], "manifests": ["x.json"]})},
         "an unknown key": {"files": [], "relay": None, "extra": True},
         "not an object": [],
     }
@@ -734,6 +743,9 @@ def test_an_entry_outside_this_install_is_never_recorded(tmp_path, monkeypatch):
     with pytest.raises(ih.UnexpectedFile, match="install.journal"):
         undo.write(tmp_path / "victim.txt", "x", 0o600)
     assert not (h / "install.journal").exists() and not (tmp_path / "victim.txt").exists()
+    with pytest.raises(ih.UnexpectedFile, match="install.journal"):
+        undo.committing("not valid relay JSON")  # the same check as relay.json itself, before it is recorded
+    assert not (h / "install.journal").exists()
 
 
 def _tree(*dirs: Path) -> dict:

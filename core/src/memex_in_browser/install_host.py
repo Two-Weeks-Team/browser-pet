@@ -213,8 +213,12 @@ def _journal_entries(journal: Path, data: object) -> tuple[list[tuple[Path, Path
 
     if not isinstance(data, dict) or set(data) != {"files", "relay"}:
         raise bad('not an object with exactly "files" and "relay"')
-    if data["relay"] is not None and not isinstance(data["relay"], str):
-        raise bad("relay is not text")
+    if data["relay"] is not None:
+        if not isinstance(data["relay"], str):
+            raise bad("relay is not text")
+        why = _parse_config(data["relay"])  # held to the same shape as relay.json itself
+        if isinstance(why, str):
+            raise bad(f"relay is not a relay.json this install writes ({why})")
     if not isinstance(data["files"], list) or not all(isinstance(e, list) and len(e) == 2 for e in data["files"]):
         raise bad("files is not a list of [path, original] pairs")
     for target, aside in data["files"]:
@@ -549,23 +553,35 @@ def _read_config(h: Path) -> tuple[str, dict] | None:
         return None
     try:
         text = relay.read_text(encoding="utf-8")
-        data = json.loads(text)
-    except (OSError, ValueError) as e:
+    except OSError as e:
         raise UnexpectedFile(relay, f"could not read it: {e}") from e
+    config = _parse_config(text)
+    if isinstance(config, str):
+        raise UnexpectedFile(relay, config)
+    return text, config
+
+
+def _parse_config(text: str) -> dict | str:
+    """relay.json's contents from its text, or why the text is not exactly the shape install writes. The
+    same check for relay.json on disk and for the text a journal records for it."""
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        return f"could not read it: {e}"
     if not isinstance(data, dict):
-        raise UnexpectedFile(relay, "not a JSON object")
+        return "not a JSON object"
     unknown = sorted(set(data) - {"launch", "manifests"})
     if unknown:
-        raise UnexpectedFile(relay, f"unknown keys {unknown}")
+        return f"unknown keys {unknown}"
     if "launch" not in data:
-        raise UnexpectedFile(relay, "no launch")
+        return "no launch"
     launch = data["launch"]
     if not isinstance(launch, list) or not all(isinstance(a, str) for a in launch):
-        raise UnexpectedFile(relay, "launch is not a list of text")
+        return "launch is not a list of text"
     manifests = data["manifests"] if "manifests" in data else []  # an older relay.json has no record
     if not isinstance(manifests, list) or not all(isinstance(m, str) and os.path.isabs(m) for m in manifests):
-        raise UnexpectedFile(relay, "manifests is not a list of absolute paths")
-    return text, {"launch": launch, "manifests": manifests}
+        return "manifests is not a list of absolute paths"
+    return {"launch": launch, "manifests": manifests}
 
 
 def _uses_wrapper(manifest: Path, wrapper: Path) -> bool | OSError:
