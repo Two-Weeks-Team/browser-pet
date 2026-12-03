@@ -244,6 +244,41 @@ def test_dot_arriving_during_a_bubble_waits_and_opens_later(env):
     page.close()
 
 
+def test_a_waiting_dot_keeps_focus_on_the_bubble_link(env):
+    fill_hourly_cap(env, "B", "focus")
+    page = env.open("B", "focus-1")
+    vp = page.viewport_size
+    first = inject(env, rule="revisit", profile="B", page=env.page_url("focus-1"), evidence_ids=["focus-1"],
+                   facts=revisit_facts())
+    assert first["outcome"] == "dot" and wait_for_dot(page)
+    page.bring_to_front()
+    page.mouse.click(vp["width"] - 16 - 33, vp["height"] - 16 - 33)  # opens the dot as a bubble with a link
+    assert wait(lambda: shown_at(env, first["utterance_id"]), 3)
+    # Focus the bubble's link (it sits in a closed shadow root, so through CDP). Focus holds the timer.
+    cdp = page.context.new_cdp_session(page)
+    doc = cdp.send("DOM.getDocument", {"depth": -1, "pierce": True})["root"]
+
+    def walk(n):
+        yield n
+        for key in ("children", "shadowRoots"):
+            for child in n.get(key, []):
+                yield from walk(child)
+
+    link = next(n for n in walk(doc) if n["nodeName"] == "A" and "focus-1" in str(n.get("attributes")))
+    cdp.send("DOM.focus", {"nodeId": link["nodeId"]})
+    active = lambda: page.evaluate("document.activeElement && document.activeElement.localName")  # noqa: E731
+    assert active() == "memex-in-browser-root"
+    page.evaluate("history.pushState({}, '', '/p/focus-2')")
+    time.sleep(1.5)
+    second = inject(env, rule="revisit", profile="B", page=env.page_url("focus-2"), evidence_ids=["focus-2"],
+                    facts=revisit_facts())
+    assert second["outcome"] == "dot"
+    time.sleep(0.5)
+    assert active() == "memex-in-browser-root", "the waiting dot redrew the bubble and its link lost focus"
+    cdp.detach()
+    page.close()
+
+
 def test_markup_in_title_not_executed(env):
     page = env.open("C", "markup")
     d = inject(env, rule="revisit", profile="C", page=env.page_url("markup"), evidence_ids=["visit-markup"],

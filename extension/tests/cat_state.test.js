@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { STATES, init, reduce } from "../lib/cat_state.js";
+import { STATES, init, reduce, sameView } from "../lib/cat_state.js";
 
 test("states list", () => assert.deepEqual(STATES, ["idle", "recording", "not_recording", "bubble", "dot"]));
 
@@ -125,4 +125,14 @@ test("closing the bubble by hand also brings out a waiting dot", () => {
   s = reduce(s, { type: "bubble_close" });
   assert.equal(s.name, "dot");
   assert.equal(s.utteranceId, 2);
+});
+
+test("a dot that only waits behind the bubble leaves what is on screen unchanged", () => {
+  const before = reduce(init(), { type: "speak", text: "first", links: [{ url: "https://a.example/", title: "a" }],
+                                  utterance_id: 1 });
+  const after = reduce(before, { type: "dot", text: "second", links: [], utterance_id: 2 });
+  assert.notEqual(after, before);
+  assert.equal(sameView(before, after), true); // the bubble and its links stay as they are
+  assert.equal(sameView(after, reduce(after, { type: "bubble_close" })), false);
+  assert.equal(sameView(before, reduce(before, { type: "speak", text: "other", links: [], utterance_id: 3 })), false);
 });

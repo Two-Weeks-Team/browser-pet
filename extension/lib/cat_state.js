@@ -72,3 +72,11 @@ export function reduce(state, event) {
       return state;
   }
 }
+
+// True when the cat would draw the same thing for both states: a dot that only joins the waiting list
+// must not redraw an open bubble, or a focused link in it would be replaced and lose focus.
+export function sameView(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.name === b.name && a.text === b.text && a.utteranceId === b.utteranceId && a.links === b.links;
+}

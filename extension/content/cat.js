@@ -7,7 +7,7 @@
   globalThis.__mibCatLoaded = true;
 
   const url = (p) => chrome.runtime.getURL(p);
-  const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold }] = await Promise.all([
+  const [{ init, reduce, sameView, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold }] = await Promise.all([
     import(url("lib/cat_state.js")),
     import(url("lib/bubble.js")),
     import(url("lib/bubble_gate.js")),
@@ -154,7 +154,7 @@
     const before = state;
     state = reduce(state, event);
     if (state === before) return;
-    render();
+    if (!sameView(before, state)) render(); // a dot that only waits keeps the open bubble's nodes
     if (state.name === "bubble" && (before.name !== "bubble" || before.utteranceId !== state.utteranceId)) {
       gate.entered(state.utteranceId, state.ids);
     }
