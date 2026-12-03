@@ -22,12 +22,23 @@ final class CoreProcessTests: XCTestCase {
         return url
     }
 
-    /// A stand-in for a hung core: it ignores SIGTERM.
+    /// A stand-in for a hung core: it ignores SIGTERM, and creates `<script>.ready` once the trap is set.
     private func stubbornPython() throws -> URL {
         let url = dir.appendingPathComponent("python3-stubborn")
-        try "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.1; done\n".write(to: url, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\ntrap '' TERM\n: > \"$0.ready\"\nwhile :; do sleep 0.1; done\n"
+            .write(to: url, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         return url
+    }
+
+    /// Wait until the stubborn script has set its SIGTERM trap (a first exec can be slow on macOS).
+    private func waitUntilStubborn(_ script: URL) throws {
+        let ready = script.path + ".ready"
+        let deadline = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: ready) {
+            if Date() >= deadline { throw CocoaError(.executableLoad) }  // the stand-in never started
+            Thread.sleep(forTimeInterval: 0.02)
+        }
     }
 
     /// Quitting from outside the menu (AppleScript, logout, restart) must stop the core too.
@@ -43,10 +54,11 @@ final class CoreProcessTests: XCTestCase {
 
     /// A core that does not exit on SIGTERM (hung) is killed after the timeout instead of blocking forever.
     func testStopKillsACoreThatDoesNotExit() throws {
-        let core = CoreProcess(python: try stubbornPython(), home: dir)
+        let script = try stubbornPython()
+        let core = CoreProcess(python: script, home: dir)
         try core.start()
         let pid = try XCTUnwrap(core.pid)
-        Thread.sleep(forTimeInterval: 0.2)  // let the shell install its SIGTERM trap
+        try waitUntilStubborn(script)
         let t0 = Date()
         core.stop(timeout: 0.5)
         XCTAssertLessThan(Date().timeIntervalSince(t0), 3)
@@ -56,10 +68,11 @@ final class CoreProcessTests: XCTestCase {
 
     /// Restarting waits for the old core off the main thread, then starts a new one.
     func testRestartStartsANewCoreAfterTheOldOneExits() async throws {
-        let core = CoreProcess(python: try stubbornPython(), home: dir)
+        let script = try stubbornPython()
+        let core = CoreProcess(python: script, home: dir)
         try core.start()
         let old = try XCTUnwrap(core.pid)
-        try await Task.sleep(for: .milliseconds(200))
+        try waitUntilStubborn(script)
         let t0 = Date()
         try await core.restart(timeout: 0.5)
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(t0), 0.45)  // it really had to kill the old core
