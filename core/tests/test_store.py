@@ -1,0 +1,111 @@
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from browserpet.rules import Link, evidence_key, normalize_url
+from browserpet.store import Store
+
+T0 = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "db")
+    yield s
+    s.close()
+
+
+def log(s, **kw):
+    base = dict(now=T0, device_id="d", profile_id="p", page_url="https://a.example/", rule="revisit",
+                evidence_ids=["e1"], outcome="bubble", reason="ok", text="x", links=[])
+    base.update(kw)
+    return s.log_decision(**base)
+
+
+def test_bubble_without_evidence_violates_constraint(store):
+    with pytest.raises(sqlite3.IntegrityError):
+        log(store, evidence_ids=[], outcome="bubble")
+    with pytest.raises(sqlite3.IntegrityError):
+        log(store, evidence_ids=[], outcome="dot")
+
+
+def test_drop_without_evidence_is_kept(store):
+    log(store, evidence_ids=[], outcome="drop", reason="no_evidence", text=None)
+    assert store.recent_log("p", 10)[0].reason == "no_evidence"
+
+
+def test_unknown_outcome_rejected(store):
+    with pytest.raises(sqlite3.IntegrityError):
+        log(store, outcome="shout")
+
+
+def test_spoken_on_page_after_dot_ignores_tracking(store):
+    log(store, page_url="https://a.example/x?utm_source=y", outcome="dot", reason="hourly_limit", evidence_ids=["e1"])
+    assert store.spoken_on_page("p", normalize_url("https://a.example/x#frag"))
+    assert not store.spoken_on_page("other", normalize_url("https://a.example/x"))
+
+
+def test_drop_does_not_count_as_spoken(store):
+    log(store, outcome="drop", reason="duplicate")
+    assert not store.spoken_on_page("p", normalize_url("https://a.example/"))
+
+
+def test_hourly_count_survives_reopen(tmp_path):
+    s = Store(tmp_path / "db")
+    for i in range(3):
+        log(s, outcome="bubble", evidence_ids=[f"e{i}"], page_url=f"https://a.example/{i}")
+    log(s, outcome="dot", evidence_ids=["e9"], page_url="https://a.example/9")
+    s.close()
+    s2 = Store(tmp_path / "db")
+    assert s2.bubbles_since("p", T0 - timedelta(hours=1)) == 3
+    assert s2.bubbles_since("p", T0 + timedelta(seconds=1)) == 0
+    assert s2.bubbles_since("q", T0 - timedelta(hours=1)) == 0
+    s2.close()
+
+
+def test_seen_by_evidence_key(store):
+    log(store, evidence_ids=["b", "a"], outcome="dot")
+    assert store.seen("revisit", evidence_key("revisit", ["a", "b"]), T0 - timedelta(hours=24))
+    assert not store.seen("revisit", evidence_key("revisit", ["a"]), T0 - timedelta(hours=24))
+    assert not store.seen("revisit", evidence_key("revisit", ["a", "b"]), T0 + timedelta(seconds=1))
+
+
+def test_rows_carry_device_and_profile(store, tmp_path):
+    uid = log(store, links=[Link("https://a.example/", "t")])
+    row = store.recent_log("p", 10)[0]
+    assert (row.id, row.profile_id, row.page_key, row.rule, row.evidence_ids) == (
+        uid, "p", "https://a.example/", "revisit", ("e1",))
+    assert row.shown_at is None
+    store.mark_shown(uid, T0 + timedelta(seconds=2))
+    assert store.recent_log(None, 10)[0].shown_at == (T0 + timedelta(seconds=2)).isoformat()
+    db = sqlite3.connect(tmp_path / "db")
+    dev, links = db.execute("SELECT device_id, links FROM utterance_log").fetchone()
+    assert dev == "d" and json.loads(links) == [{"url": "https://a.example/", "title": "t"}]
+
+
+def test_recent_log_newest_first_and_limit(store):
+    for i in range(5):
+        log(store, now=T0 + timedelta(minutes=i), evidence_ids=[f"e{i}"])
+    rows = store.recent_log("p", 3)
+    assert [r.evidence_ids for r in rows] == [("e4",), ("e3",), ("e2",)]
+
+
+def test_profiles_upsert(store):
+    store.upsert_profile("p1", "업무", "d", T0)
+    store.upsert_profile("p1", "개인", "d", T0 + timedelta(hours=1))
+    store.upsert_profile("p2", "x", "d", T0)
+    rows = {r.profile_id: r for r in store.profiles()}
+    assert rows["p1"].name == "개인" and rows["p1"].first_seen == T0.isoformat()
+    assert rows["p1"].last_seen == (T0 + timedelta(hours=1)).isoformat() and set(rows) == {"p1", "p2"}
+
+
+def test_user_version_is_1(tmp_path):
+    Store(tmp_path / "db").close()
+    assert sqlite3.connect(tmp_path / "db").execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+def test_wal_mode(tmp_path):
+    Store(tmp_path / "db").close()
+    assert sqlite3.connect(tmp_path / "db").execute("PRAGMA journal_mode").fetchone()[0] == "wal"
