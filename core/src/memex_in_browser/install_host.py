@@ -339,6 +339,8 @@ def install_host(
     for b in browsers:
         if b not in BROWSER_DIRS:
             raise ValueError(f"unknown browser {b!r}; known: {', '.join(BROWSER_DIRS)}")
+    if launch is not None and (not isinstance(launch, (list, tuple)) or not all(isinstance(a, str) for a in launch)):
+        raise ValueError(f"launch is not a list of text: {launch!r}")  # _read_config would refuse it next time
     h = Path(h).absolute()
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _holding(h):  # one install or uninstall of a data folder at a time
@@ -523,7 +525,12 @@ def main(argv: list[str] | None = None) -> int:
         if not args.extension_id:
             parser.error("--extension-id is required for install")
         if args.launch_json:
-            launch = json.loads(args.launch_json)
+            try:
+                launch = json.loads(args.launch_json)
+            except ValueError as e:
+                parser.error(f"--launch-json is not JSON: {e}")
+            if not isinstance(launch, list) or not all(isinstance(a, str) for a in launch):
+                parser.error(f"--launch-json is not a list of text: {args.launch_json}")
         elif args.dev_core:
             launch = dev_core_launch(Path(sys.executable))
         else:

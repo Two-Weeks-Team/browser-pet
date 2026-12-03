@@ -801,3 +801,24 @@ def test_the_next_run_removes_scratch_files_with_our_names_only(tmp_path, monkey
     assert [p for p in ours if os.path.lexists(p)] == []
     assert [p for p in others if not p.exists()] == []
     assert all(str(p) in err for p in ours)  # each removal is reported
+
+
+@pytest.mark.parametrize("launch", [[1], "/usr/bin/true", ["/usr/bin/true", None]])
+def test_install_never_writes_a_launch_it_would_not_read_back(tmp_path, launch):
+    h = tmp_path / "h"
+    with pytest.raises(ValueError, match="launch"):
+        install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(),
+                     extra_dirs=[tmp_path / "nm"], launch=launch)
+    assert not h.exists() and not (tmp_path / "nm").exists()
+
+
+@pytest.mark.parametrize("launch_json", ["[1]", '"/usr/bin/true"', "[", "{}"])
+def test_the_cli_refuses_a_launch_json_that_is_not_a_list_of_text(tmp_path, monkeypatch, capsys, launch_json):
+    h = tmp_path / "h"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    with pytest.raises(SystemExit) as exit_:
+        ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", launch_json,
+                 "--extra-dir", str(tmp_path / "nm")])
+    assert exit_.value.code == 2
+    assert "--launch-json" in capsys.readouterr().err
+    assert not (h / "relay.json").exists() and not (tmp_path / "nm").exists()
