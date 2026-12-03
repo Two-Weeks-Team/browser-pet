@@ -127,6 +127,38 @@ class RestoreError(OSError):
     """A failed install could not put every file back; the message names each one and where its original is."""
 
 
+def _replaced_by_another(path: Path, h: Path) -> bool | OSError:
+    """Whether the manifest at path is now another data folder's: a manifest that points at a wrapper that
+    is not this one. An OSError when that cannot be told: it cannot be read, or is not a manifest."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        return e
+    except ValueError as e:
+        return OSError(f"{path} is not a manifest ({e})")
+    if not isinstance(data, dict) or not isinstance(data.get("path"), str):
+        return OSError(f"{path} is not a manifest (no path to a host)")
+    return os.path.realpath(data["path"]) != os.path.realpath(_wrapper(h))
+
+
+def _put_back_unless_replaced(path: Path, aside: Path | None, h: Path) -> bool:
+    """Put the original back over what this install wrote, under the folder's lock. When an install for
+    another data folder has written the manifest since (the folder was free between this install's steps),
+    that one stays and the original goes, as that install had replaced it too: the files are as if this
+    install had not run. Returns whether the original was put back; raises when whose it is cannot be told."""
+    with _sharing(path, h):
+        if path.name == f"{HOST_NAME}.json" and os.path.lexists(path):
+            replaced = _replaced_by_another(path, h)
+            if isinstance(replaced, OSError):
+                raise replaced
+            if replaced:
+                if aside is not None:
+                    os.unlink(aside)
+                return False
+        _Undo._put_back(path, aside)
+        return True
+
+
 def _names(path: str, expected: Path) -> bool:
     """Whether path names expected: the same name in the same folder, the folders compared as real paths
     (the data folder reached through a link is the same folder). The file itself is not resolved."""
@@ -264,8 +296,7 @@ class _Undo:
             if aside is not None and not os.path.lexists(aside):
                 continue  # never moved aside (the move itself failed): the original is where it was
             try:
-                with _sharing(path, self._journal.parent):
-                    self._put_back(path, aside)
+                _put_back_unless_replaced(path, aside, self._journal.parent)
             except OSError as e:
                 problems.append(self._problem(path, e))
         if problems:
@@ -351,6 +382,9 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                 blocked.append(f"could not read {path} to tell whether the interrupted install wrote it ({owner})")
         elif os.path.lexists(aside):
             steps.append((path, aside, "put back"))
+            if path.name == f"{HOST_NAME}.json" and os.path.lexists(path) \
+                    and isinstance(why := _replaced_by_another(path, h), OSError):
+                blocked.append(f"could not tell whether {path} is still what the interrupted install wrote ({why})")
         elif not os.path.lexists(path):
             blocked.append(f"the original of {path} is gone: it is neither there nor at {aside}")
     refilled = {os.path.realpath(p.parent) for p, _, step in steps if step == "put back"}
@@ -384,9 +418,11 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                     f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
                     "so another install has written it since")
             else:
-                with _sharing(path, h):
-                    _Undo._put_back(path, aside)
-                say(f"rolled back an interrupted install: put back {path}")
+                if _put_back_unless_replaced(path, aside, h):
+                    say(f"rolled back an interrupted install: put back {path}")
+                else:
+                    say(f"rolled back an interrupted install: kept {path}, which an install for another data "
+                        f"folder has written since, and removed the original it replaced ({aside})")
         except OSError as e:
             if step == "put back":
                 problems.append(f"could not put back {path} ({e}); the original is kept at {aside}")

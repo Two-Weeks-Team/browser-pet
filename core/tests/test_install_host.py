@@ -1124,3 +1124,77 @@ def test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_fold
     assert other_install[0].wait(20) == 0
     assert json.loads(target.read_text())["path"] == str(other / "bin" / "mib-relay"), \
         "the other data folder's manifest, written between the check and the removal, was removed"
+
+
+_INSTALL_FOR = r"""
+import sys
+from pathlib import Path
+from memex_in_browser import install_host as ih
+
+ih.install_host(extension_id="c" * 32, h=Path(sys.argv[1]), python=Path(sys.executable), browsers=(),
+                extra_dirs=[Path(sys.argv[2])], launch=["/usr/bin/true"])
+"""
+
+
+@pytest.mark.parametrize("before", ["nothing there", "an earlier manifest there"])
+def test_a_failed_install_does_not_put_back_over_another_data_folders_manifest(tmp_path, monkeypatch, before):
+    h, other, third, shared = tmp_path / "h", tmp_path / "other-h", tmp_path / "third-h", tmp_path / "nm-shared"
+    if before == "an earlier manifest there":
+        install_host(extension_id="d" * 32, h=third, python=Path(sys.executable), browsers=(), extra_dirs=[shared],
+                     launch=["/usr/bin/true"])
+    target = shared / f"{HOST_NAME}.json"
+    real_write = ih._write
+
+    def write(path, text, mode):
+        if Path(path).name == "relay.json" and Path(path).parent == h:
+            # The manifest is written and its folder free again: another data folder installs there, then this
+            # install's last write fails.
+            done = subprocess.run([sys.executable, "-c", _INSTALL_FOR, str(other), str(shared)], capture_output=True)
+            assert done.returncode == 0, done.stderr
+            raise OSError(28, "No space left on device (for the test)", str(path))
+        return real_write(path, text, mode)
+
+    monkeypatch.setattr(ih, "_write", write)
+    with pytest.raises(OSError):
+        install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[shared],
+                     launch=["/usr/bin/true"])
+    assert json.loads(target.read_text())["path"] == str(other / "bin" / "mib-relay")
+    assert not list(shared.glob(".*.orig")) and not (h / "install.journal").exists()
+
+
+def test_a_recovery_does_not_put_back_over_another_data_folders_manifest(tmp_path, monkeypatch, capsys):
+    h, other, a, shared = tmp_path / "h", tmp_path / "other-h", tmp_path / "nm-a", tmp_path / "nm-shared"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a, shared],
+                 launch=["/usr/bin/true"])
+    killed = subprocess.run([sys.executable, "-c", _KILLED_SETTING_ASIDE_THE_SECOND, str(h), str(shared), str(a),
+                             str(shared)], capture_output=True)
+    assert killed.returncode == -9, killed.stderr  # shared's manifest set aside, then killed
+    done = subprocess.run([sys.executable, "-c", _INSTALL_FOR, str(other), str(shared)], capture_output=True)
+    assert done.returncode == 0, done.stderr
+    target = shared / f"{HOST_NAME}.json"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    capsys.readouterr()
+    rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert json.loads(target.read_text())["path"] == str(other / "bin" / "mib-relay"), err
+    assert f"kept {target}" in err
+    assert not list(shared.glob(".*.orig")) and not (h / "install.journal").exists()
+
+
+def test_a_put_back_over_a_file_whose_owner_cannot_be_told_changes_nothing(tmp_path, monkeypatch, capsys):
+    h, a, shared = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-shared"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a, shared],
+                 launch=["/usr/bin/true"])
+    killed = subprocess.run([sys.executable, "-c", _KILLED_SETTING_ASIDE_THE_SECOND, str(h), str(shared), str(a),
+                             str(shared)], capture_output=True)
+    assert killed.returncode == -9, killed.stderr
+    target = shared / f"{HOST_NAME}.json"
+    target.write_text("not a manifest\n")  # something wrote there since; whose it is cannot be told
+    before = _tree(h, h / "bin", a, shared)
+    monkeypatch.setenv("MIB_HOME", str(h))
+    capsys.readouterr()
+    rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
+    err = capsys.readouterr().err
+    assert rc == 1 and str(target) in err and "nothing was changed" in err, err
+    assert _tree(h, h / "bin", a, shared) == before
