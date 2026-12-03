@@ -14,7 +14,7 @@ import plistlib
 import re
 import shlex
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 HOST_NAME = "dev.memexinbrowser.relay"
@@ -60,8 +60,9 @@ def _wrapper(h: Path) -> Path:
 
 
 def _manifest_dirs(browsers: Sequence[str], extra_dirs: Sequence[Path]) -> list[Path]:
+    # Absolute, so relay.json records paths that still mean the same files from another folder.
     dirs = [Path(os.path.expanduser(BROWSER_DIRS[b])) for b in browsers]
-    return dirs + [Path(d) for d in extra_dirs]
+    return [d.absolute() for d in dirs + [Path(os.path.expanduser(str(d))) for d in extra_dirs]]
 
 
 def _write(path: Path, text: str, mode: int) -> None:
@@ -136,16 +137,29 @@ def _uses_wrapper(manifest: Path, wrapper: Path) -> bool:
     return isinstance(data, dict) and data.get("path") == str(wrapper)
 
 
-def uninstall_host(*, h: Path, browsers: Sequence[str] = ("chrome",), extra_dirs: Sequence[Path] = ()) -> list[Path]:
-    """Remove the chosen manifests; remove the shared wrapper and relay.json only when none is left."""
+def uninstall_host(
+    *,
+    h: Path,
+    browsers: Sequence[str] = ("chrome",),
+    extra_dirs: Sequence[Path] = (),
+    on_kept: Callable[[Path], None] | None = None,
+) -> list[Path]:
+    """Remove the chosen manifests that point at this data folder's wrapper; remove the shared wrapper and
+    relay.json only when none is left. A manifest that points elsewhere (another MIB_HOME) is kept and
+    passed to on_kept."""
     h = Path(h).absolute()
     wrapper = _wrapper(h)
     removed = []
     for d in _manifest_dirs(browsers, extra_dirs):
         target = d / f"{HOST_NAME}.json"
-        if target.exists():
-            target.unlink()
-            removed.append(target)
+        if not target.exists():
+            continue
+        if not _uses_wrapper(target, wrapper):
+            if on_kept is not None:
+                on_kept(target)
+            continue
+        target.unlink()
+        removed.append(target)
     # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
     # (an older relay.json has no record).
     known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]
@@ -203,7 +217,10 @@ def main(argv: list[str] | None = None) -> int:
         for p in paths:
             print(f"wrote {p}")
         return 0
-    for p in uninstall_host(h=h, browsers=browsers, extra_dirs=args.extra_dir):
+    def kept(p: Path) -> None:
+        print(f"kept {p}: it belongs to another data folder, not {h}", file=sys.stderr)
+
+    for p in uninstall_host(h=h, browsers=browsers, extra_dirs=args.extra_dir, on_kept=kept):
         print(f"removed {p}")
     return 0
 

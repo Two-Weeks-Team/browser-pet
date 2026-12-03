@@ -152,3 +152,41 @@ def test_a_known_browser_folder_still_holding_our_manifest_keeps_the_relay(tmp_p
     assert (h / "bin" / "mib-relay").exists()
     uninstall_host(h=h, browsers=("chrome",))
     assert not (h / "bin" / "mib-relay").exists()
+
+
+def _cli(home: Path, mib_home: Path, cwd: Path, *args):
+    env = dict(os.environ, HOME=str(home), MIB_HOME=str(mib_home))
+    r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", *args], env=env, cwd=cwd,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r
+
+
+def test_a_relative_extra_dir_is_recorded_as_an_absolute_path(tmp_path):
+    h, setup, elsewhere = tmp_path / "h", tmp_path / "setup", tmp_path / "elsewhere"
+    setup.mkdir()
+    elsewhere.mkdir()
+    _cli(tmp_path, h, setup, "install", "--browser", "chrome", "--browser", "chromium",
+         "--extra-dir", "native-profile", "--extension-id", "a" * 32, "--launch-json", "[]")
+    extra = setup / "native-profile" / f"{HOST_NAME}.json"
+    assert str(extra) in json.loads((h / "relay.json").read_text())["manifests"]
+    # Removing both standard browsers from another folder keeps what the extra manifest still uses.
+    _cli(tmp_path, h, elsewhere, "uninstall", "--browser", "chrome")
+    _cli(tmp_path, h, elsewhere, "uninstall", "--browser", "chromium")
+    assert extra.exists()
+    assert (h / "bin" / "mib-relay").exists() and (h / "relay.json").exists()
+    assert json.loads((h / "relay.json").read_text())["manifests"] == [str(extra)]
+
+
+def test_uninstall_leaves_a_manifest_that_belongs_to_another_mib_home(tmp_path):
+    mine, theirs = tmp_path / "mine", tmp_path / "theirs"
+    _cli(tmp_path, mine, tmp_path, "install", "--browser", "chrome", "--extension-id", "a" * 32, "--launch-json", "[]")
+    _cli(tmp_path, theirs, tmp_path, "install", "--browser", "chrome", "--extension-id", "a" * 32,
+         "--launch-json", "[]")
+    chrome = tmp_path / "Library/Application Support/Google/Chrome/NativeMessagingHosts" / f"{HOST_NAME}.json"
+    assert json.loads(chrome.read_text())["path"] == str(theirs / "bin" / "mib-relay")
+    r = _cli(tmp_path, mine, tmp_path, "uninstall", "--browser", "chrome")
+    assert chrome.exists(), "removed a manifest that points at another MIB_HOME"
+    assert json.loads(chrome.read_text())["path"] == str(theirs / "bin" / "mib-relay")
+    assert "another" in r.stderr or "not ours" in r.stderr or str(chrome) in r.stderr
+    assert (theirs / "bin" / "mib-relay").exists()
