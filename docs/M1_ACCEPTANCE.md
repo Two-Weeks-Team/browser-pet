@@ -19,7 +19,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 | `.venv/bin/pytest core/tests -q` | 190 passed |
 | `node --test 'extension/tests/*.test.js'` | 51 passed |
 | `swift test --package-path app` | 14 tests, 0 failures |
-| `python3 scripts/check_versions.py` | exit 0 (core, extension and app all `0.1.0`; CHANGELOG skipped, see rulings) |
+| `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
 | `.venv/bin/pytest e2e -q` | 13 passed in 42.7 s; the tests that read the log also pass alone and in another order |
 | `.venv/bin/pytest e2e/test_m1.py::test_core_restart_reconnects -q` | 1 passed (the restart test on its own) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
@@ -107,6 +107,24 @@ CodeRabbit left 16 comments on `69516c8`. All 16 still applied to the code and w
 
 While running the suites, one Swift test failed once: it assumed the stand-in core had set its SIGTERM trap within 0.2 s. It now waits for a ready file (`3272d53`); delaying the trap by 0.5 s reproduces the old failure and passes with the fix.
 
+### Third review: Important 6, Minor 5
+
+The re-review of `f96b236` found six Important and five Minor issues. Each fix has a test that failed first and is in its own commit. "Before → after" is the reproduction run against `f96b236` and against the fixed head.
+
+| # | Finding | Fix | Tests | Before → after |
+|---|---|---|---|---|
+| I5 | The input reporter sent at most one report per 500 ms and dropped the last key, so typing could end up to 0.5 s early | The last key inside the gap is sent when the gap ends, with `age_ms`; the core counts the 2 s from the real input | three `typing.test.js` cases, `sw.test.js` age case, `test_input_age_counts_the_grace_from_the_real_input`, `test_input_age_out_of_range_never_ends_typing_early`, E2E `test_typing_counts_two_seconds_from_the_last_key` | two keys 0.43 s apart, candidate 1.7 s after the last: decided as not typing → `defer/typing` |
+| I7 | Only the latest of several waiting dots was kept | Waiting dots are a list; one dot stands for all of them; opening it records `shown_at` for each and opens the side panel, whose log lists them | three `cat_state.test.js` cases, two `bubble_gate.test.js` cases, E2E `test_dot_arriving_during_a_bubble_waits_and_opens_later` (two dots) | first dot `shown_at` unset → both set |
+| N1 | A broken `soul.md` with no valid copy fell back to the bundled rules | Every rule is off until the file is fixed; only a missing `soul.md` gets the bundled file | `test_first_start_with_a_broken_soul_and_no_copy_turns_every_rule_off`, `test_first_start_without_a_soul_writes_and_uses_the_bundled_one` | `bubble/ok` → `drop/rule_disabled` |
+| N3 | Uninstall from another folder removed the wrapper a relative `--extra-dir` manifest still used, and removed another `MIB_HOME`'s manifest | Manifests are recorded by absolute path; uninstall removes only a manifest that points at this `MIB_HOME`'s wrapper | `test_a_relative_extra_dir_is_recorded_as_an_absolute_path`, `test_uninstall_leaves_a_manifest_that_belongs_to_another_mib_home` | wrapper and `relay.json` gone, other home's manifest removed → both kept |
+| I8, N2 | A data folder from a build before this branch keeps old rows (a blank rule, old duplicate keys) | No migration: 0.1.0 is the first release. `CHANGELOG.md` 0.1.0 and the owner checks say such folders are not supported, give the command to delete one, and the owner checks start from an empty folder | — | — |
+| Report | The earlier report said the hourly cap counts dots too | It counts bubbles only, as the code does; stated under "Review focus" and pinned | `test_dots_do_not_count_toward_the_hourly_cap` | — |
+| N4 | A waiting dot redrew the open bubble, so a focused link lost focus | The cat redraws only when what it shows changes | `a dot that only waits behind the bubble leaves what is on screen unchanged`, E2E `test_a_waiting_dot_keeps_focus_on_the_bubble_link` | focus moved to `body` → stays in the bubble |
+| N5 | One row too big for the reply made `get_log` return nothing, and the panel said there was no log | Text and link titles are cut when stored (2000 and 300 characters); a row that still does not fit is left out and the rest are sent; the panel says "일부 기록을 생략했어요." when rows were left out | `test_long_text_fields_are_cut_when_stored`, `test_get_log_skips_a_row_too_big_for_the_reply_and_keeps_the_rest`, `test_get_log_with_a_long_title_returns_every_row`, `log_notice.test.js` | `rows: []` → the other rows |
+| N6 | Typing tests shared profile A and its hourly cap with `test_c3` | The typing tests run in a fourth profile D and fill its cap first; `fill_hourly_cap` waits out typing left by an earlier test | the suite in collection order and in reverse | iframe, lapse, c3, typing order: 3 passed, 1 failed → 4 passed; whole suite reversed passes |
+| N7 | A core that never got ready was left running after the E2E fixture failed | The fixture registers the core's cleanup before waiting; `start_core` stops its child when the wait fails | `e2e/test_setup.py::test_a_core_that_never_gets_ready_is_stopped` | child alive → stopped |
+| N8 | A second `stop()` cleared the first one's flag, so `start()` ran a new core beside the old one | A stop under way is a `DispatchGroup`; a second stop and `start()` wait for it; `isRunning` stays true until the old core is gone | `testOverlappingStopsWaitForTheFirst`, `testStartDuringAStopWaitsForTheOldCore` | new core next to the old one → started after it exited |
+
 ## Owner checks in a real Chrome
 
 The agent did not open any real Chrome profile. Please run these on this Mac and tick each one.
@@ -142,7 +160,7 @@ Each of these was decided while building and is recorded with what it costs if i
 - **Isolated Python.** The bundled Python saw the builder's user site-packages. Python now runs with `-I` everywhere (build, app launch, relay wrapper) and `-B`, so the signed bundle never changes.
 - **Signing identity.** This keychain holds two `Apple Development` identities, which makes `codesign -s "Apple Development"` ambiguous; the build script resolves the first valid one to its SHA-1 (`SIGN_IDENTITY` overrides).
 - **App restarts its core** when a status request fails and its own core process is not running (covers a core crash and the other app instance quitting).
-- **CHANGELOG check.** `CHANGELOG.md` arrives with the docs PR; until then `check_versions.py` skips it when the file is missing or has only `Unreleased`.
+- **CHANGELOG.** This branch adds `CHANGELOG.md` with the 0.1.0 entry (the note that data folders from earlier development builds are not supported). The docs PR adds the same file with its own `Unreleased` section; merging the two is a text merge of the header and that section. Cost if wrong: one merge conflict to resolve by hand.
 - **Rename.** The product was renamed to Memex in Browser during M1. The cat's state message and click event were renamed with it and are now `cat_state` and `cat_click`; the code calls the character a cat. The protocol was unreleased; fields and framing did not change.
 - **No-network check.** `test_no_network.py` scans the core's imports for network modules as M1 evidence for "no outgoing connections"; a runtime measurement belongs to M2a.
 
