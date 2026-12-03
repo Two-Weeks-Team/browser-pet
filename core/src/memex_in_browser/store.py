@@ -174,7 +174,21 @@ class Store:
             sql += " WHERE profile_id = ?"
             args = (profile_id,)
         sql += " ORDER BY id DESC LIMIT ?"
-        rows = self._db.execute(sql, (*args, max(0, int(limit)))).fetchall()
+        return self._log_rows(sql, (*args, max(0, int(limit))))
+
+    def log_by_ids(self, profile_id: str, ids: Sequence[int]) -> list[LogRow]:
+        """This profile's rows with these ids, newest first."""
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        return self._log_rows(
+            "SELECT id, ts, profile_id, page_key, rule, evidence_ids, outcome, reason, text, shown_at, links "
+            f"FROM utterance_log WHERE profile_id = ? AND id IN ({marks}) ORDER BY id DESC",
+            (profile_id, *(int(i) for i in ids)),
+        )
+
+    def _log_rows(self, sql: str, args: tuple) -> list[LogRow]:
+        rows = self._db.execute(sql, args).fetchall()
         return [
             LogRow(
                 r[0], r[1], r[2], r[3], r[4], tuple(json.loads(r[5])), r[6], r[7], r[8], r[9],

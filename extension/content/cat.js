@@ -244,8 +244,10 @@
   });
 
   function activate() {
+    // Pressing a dot also lists its rows first in the panel, however many newer rows came since.
+    const ids = state.name === "dot" ? [...state.ids] : [];
     if (state.name === "dot") dispatch({ type: "cat_click" });
-    send({ type: "open_panel" });
+    send({ type: "open_panel", ids });
   }
 
   close.addEventListener("click", async (e) => {

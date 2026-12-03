@@ -27,7 +27,7 @@ from playwright.sync_api import BrowserContext, Page, sync_playwright
 from memex_in_browser.cli import CoreUnavailable, request
 from memex_in_browser.extid import extension_id
 from memex_in_browser.install_host import BROWSER_DIRS, HOST_NAME, install_host, uninstall_host
-from memex_in_browser.paths import db_path, socket_path
+from memex_in_browser.paths import db_path, socket_path, soul_path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "extension"
@@ -179,6 +179,22 @@ def fill_hourly_cap(env: Env, profile: str, tag: str) -> None:
         if spoken > 3:
             break
     raise AssertionError(f"{profile} still speaks after filling its cap: {d}")
+
+
+@contextlib.contextmanager
+def every_candidate_a_dot(env: Env):
+    """Set the hourly cap to 0 while the block runs, so a candidate that would be spoken is a dot without
+    using up a profile's bubbles; the soul.md that was there comes back afterwards."""
+    path = soul_path(env.h)
+    before = path.read_text(encoding="utf-8")
+    v0 = status(env)["soul_version"]
+    path.write_text(before.replace("max_per_hour: 3", "max_per_hour: 0"), encoding="utf-8")
+    assert wait(lambda: status(env)["soul_version"] != v0, 5, 0.05), "soul.md was not reloaded"
+    try:
+        yield
+    finally:
+        path.write_text(before, encoding="utf-8")
+        assert wait(lambda: status(env)["soul_version"] == v0, 5, 0.05), "soul.md was not restored"
 
 
 CAT_LABEL = "Memex in Browser 고양이: "

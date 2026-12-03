@@ -136,3 +136,51 @@ test("a dot that only waits behind the bubble leaves what is on screen unchanged
   assert.equal(sameView(after, reduce(after, { type: "bubble_close" })), false);
   assert.equal(sameView(before, reduce(before, { type: "speak", text: "other", links: [], utterance_id: 3 })), false);
 });
+
+const run = (s, ...events) => events.reduce(reduce, s);
+
+test("a drawn dot stays through a new bubble and comes back when that bubble closes", () => {
+  const s = run(
+    init(),
+    { type: "speak", utterance_id: 1, text: "old" },
+    { type: "dot", utterance_id: 2, text: "first" },
+    { type: "dot", utterance_id: 3, text: "second" },
+    { type: "bubble_close" },
+  );
+  assert.equal(s.name, "dot");
+  assert.deepEqual(s.ids, [2, 3]);
+  const bubble = reduce(s, { type: "speak", utterance_id: 4, text: "new" });
+  assert.equal(bubble.name, "bubble");
+  assert.deepEqual(bubble.ids, [4]); // the new bubble acknowledges only itself
+  const after = reduce(bubble, { type: "bubble_close" });
+  assert.equal(after.name, "dot");
+  assert.deepEqual(after.ids, [2, 3]);
+  const opened = reduce(after, { type: "cat_click" });
+  assert.equal(opened.name, "bubble");
+  assert.deepEqual(opened.ids, [2, 3]);
+});
+
+test("a drawn dot that a new bubble covers gathers dots that arrive meanwhile", () => {
+  const s = run(
+    init(),
+    { type: "dot", utterance_id: 2, text: "first" },
+    { type: "speak", utterance_id: 4, text: "new" },
+    { type: "dot", utterance_id: 5, text: "later" },
+    { type: "bubble_timeout", utterance_id: 4 },
+  );
+  assert.equal(s.name, "dot");
+  assert.deepEqual(s.ids, [2, 5]);
+  assert.equal(s.text, "later");
+});
+
+test("a dot opened by a click is not kept once a newer bubble replaces it", () => {
+  const s = run(
+    init(),
+    { type: "dot", utterance_id: 2, text: "first" },
+    { type: "cat_click" },
+    { type: "speak", utterance_id: 4, text: "new" },
+    { type: "bubble_close" },
+  );
+  assert.equal(s.name, "idle");
+  assert.deepEqual(s.ids, []);
+});

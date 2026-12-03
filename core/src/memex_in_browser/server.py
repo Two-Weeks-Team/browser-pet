@@ -26,6 +26,7 @@ from .soul import Soul, SoulError, ensure_soul, load_soul
 from .store import LogRow, Store
 
 LOG_LIMIT_MAX = 500
+LOG_IDS_MAX = 50  # rows the side panel may ask for by id, besides the recent ones
 LOG_REPLY_BUDGET = MAX_TO_EXTENSION - 64 * 1024  # bytes of rows in one get_log reply
 TYPING_GRACE_S = 2.0  # typing counts for this long after the last input report
 # A trailing input report (see extension/lib/typing.js) says how long before it the input happened. An
@@ -39,6 +40,14 @@ def _input_age_ms(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return 0
     return value if value < MAX_INPUT_AGE_MS else None
+
+
+def _log_ids(value: Any) -> list[int]:
+    """The row ids a get_log asks for: positive integers, each once, at most LOG_IDS_MAX."""
+    if not isinstance(value, list):
+        return []
+    ids = [v for v in value if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+    return list(dict.fromkeys(ids))[:LOG_IDS_MAX]
 
 
 class AlreadyRunning(RuntimeError):
@@ -414,9 +423,15 @@ class Core:
                 limit = max(0, min(int(msg.get("limit", 50)), LOG_LIMIT_MAX))
             except (TypeError, ValueError):
                 limit = 50
+            # Rows asked for by id (what a pressed dot stands for) come first, marked, besides the recent ones.
+            picked = self.store.log_by_ids(conn.profile_id, _log_ids(msg.get("ids")))
+            first = {r.id for r in picked}
+            recent = [r for r in self.store.recent_log(conn.profile_id, limit) if r.id not in first]
             rows, size, truncated = [], 0, False
-            for r in self.store.recent_log(conn.profile_id, limit):  # newest first
+            for r in [*picked, *recent]:  # each part newest first
                 row = _row_json(r)
+                if r.id in first:
+                    row["picked"] = True
                 row_size = len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 1
                 if size + row_size > LOG_REPLY_BUDGET:  # a row that does not fit is left out, the rest go
                     truncated = True

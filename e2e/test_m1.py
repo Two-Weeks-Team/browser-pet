@@ -15,6 +15,7 @@ from conftest import (
     bubbles_this_hour,
     cat_label,
     connected,
+    every_candidate_a_dot,
     fill_hourly_cap,
     inject,
     revisit_facts,
@@ -269,6 +270,73 @@ def test_dot_arriving_during_a_bubble_waits_and_opens_later(env):
     page.mouse.click(*cat)  # one dot stands for both; opening it shows both
     assert wait(lambda: all(shown_at(env, u) for u in waiting), 3), \
         [(u, shown_at(env, u)) for u in waiting]
+    page.close()
+
+
+def test_a_dot_stays_through_a_new_bubble_until_it_is_pressed(env):
+    page = env.open("E", "kept-1")
+    vp = page.viewport_size
+    cat = (vp["width"] - 16 - 33, vp["height"] - 16 - 33)
+    page.bring_to_front()
+    waiting = []
+    with every_candidate_a_dot(env):
+        first = inject(env, rule="revisit", profile="E", page=env.page_url("kept-1"), evidence_ids=["kept-1"],
+                       facts=revisit_facts())
+        assert first["outcome"] == "dot" and wait_for_dot(page)
+        page.mouse.click(*cat)  # the dot opens as a bubble
+        assert wait(lambda: shown_at(env, first["utterance_id"]), 3)
+        page.mouse.move(10, 10)
+        for name in ("kept-2", "kept-3"):  # two dots wait behind the bubble
+            page.evaluate(f"history.pushState({{}}, '', '/p/{name}')")
+            time.sleep(1.5)
+            d = inject(env, rule="revisit", profile="E", page=env.page_url(name), evidence_ids=[name],
+                       facts=revisit_facts())
+            assert d["outcome"] == "dot"
+            waiting.append(d["utterance_id"])
+    page.mouse.click(*cat)  # focuses the cat (an open bubble only opens the panel)
+    page.keyboard.press("Escape")  # closes the bubble: the two dots come out as one
+    assert wait_for_dot(page, 3)
+    page.evaluate("history.pushState({}, '', '/p/kept-4')")
+    time.sleep(1.5)
+    later = inject(env, rule="revisit", profile="E", page=env.page_url("kept-4"), evidence_ids=["kept-4"],
+                   facts=revisit_facts())
+    assert (later["outcome"], later["reason"]) == ("bubble", "ok")
+    assert wait(lambda: shown_at(env, later["utterance_id"]), 3)
+    page.mouse.click(*cat)
+    page.keyboard.press("Escape")  # the new bubble closes; the dot it covered is back
+    assert wait_for_dot(page, 3), "the dot was lost under the new bubble"
+    assert all(shown_at(env, u) is None for u in waiting)
+    page.mouse.click(*cat)
+    assert wait(lambda: all(shown_at(env, u) for u in waiting), 3), [(u, shown_at(env, u)) for u in waiting]
+    page.close()
+
+
+def test_the_panel_opened_from_a_dot_lists_its_rows_first(env):
+    fill_hourly_cap(env, "B", "panel")
+    page = env.open("B", "panel-1")
+    vp = page.viewport_size
+    waiting = []
+    for name in ("panel-1", "panel-2"):
+        if waiting:
+            page.evaluate(f"history.pushState({{}}, '', '/p/{name}')")
+            time.sleep(1.5)
+        d = inject(env, rule="revisit", profile="B", page=env.page_url(name), evidence_ids=[name],
+                   facts=revisit_facts())
+        assert d["outcome"] == "dot"
+        waiting.append(d["utterance_id"])
+    assert wait_for_dot(page)
+    for i in range(50):  # newer rows push the dot's rows out of the 50 most recent
+        inject(env, rule="revisit", profile="B", page=env.page_url(f"panel-noise-{i}"), evidence_ids=[], facts={})
+    page.bring_to_front()
+    page.mouse.click(vp["width"] - 16 - 33, vp["height"] - 16 - 33)
+    assert wait(lambda: all(shown_at(env, u) for u in waiting), 3)
+    panel = env.contexts["B"].new_page()
+    panel.goto(f"chrome-extension://{env.ext_id}/sidepanel/sidepanel.html")
+    evidence = lambda: panel.evaluate(  # noqa: E731
+        "() => [...document.querySelectorAll('#log > li')].map(li => li.lastElementChild.textContent)")
+    assert wait(lambda: len(evidence()) >= 52, 5), evidence()
+    assert evidence()[:2] == ["근거 ID: panel-2", "근거 ID: panel-1"]
+    panel.close()
     page.close()
 
 

@@ -39,7 +39,11 @@ export function reduce(state, event) {
   switch (event.type) {
     case "speak": {
       const m = message(event);
-      return { ...state, name: "bubble", ...m, ids: idsOf([m]), dots: [] };
+      // A dot is kept until it is pressed: one on screen waits behind the new bubble, with any already
+      // waiting, and comes back when the bubble closes.
+      const drawn = state.name === "dot" ? state.dots || [] : [];
+      return { ...state, name: "bubble", ...m, ids: idsOf([m]), dots: [],
+               waitingDots: [...drawn, ...(state.waitingDots || [])] };
     }
     case "dot": {
       const m = message(event);

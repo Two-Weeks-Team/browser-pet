@@ -21,6 +21,8 @@ const tabs = new Map(); // tab_id -> last tab message (re-sent after reconnect)
 const profiles = createProfileStore(chrome.storage.local);
 const profile = () => profiles.get();
 const errorText = (e) => String(e && e.message ? e.message : e);
+// Row ids the side panel asks for: positive integers, each once, at most 50.
+const logIds = (v) => (Array.isArray(v) ? [...new Set(v.filter((i) => Number.isSafeInteger(i) && i > 0))].slice(0, 50) : []);
 
 async function publishStatus() {
   try {
@@ -197,11 +199,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     case "open_panel":
       if (tabId == null) return false;
+      // Opened from a dot: the panel lists the rows the dot stood for first (see sidepanel.js).
+      chrome.storage.session.set({ panel_ids: logIds(msg.ids) }).catch(() => {});
       openPanel(tabId).then(sendResponse, (e) => sendResponse({ ok: false, error: errorText(e) }));
       return true;
     case "get_log": {
       const req_id = `r${++reqSeq}`;
-      if (!send({ type: "get_log", limit: Math.min(Number(msg.limit) || 50, 500), req_id })) {
+      const ask = { type: "get_log", limit: Math.min(Number(msg.limit) || 50, 500), req_id };
+      const ids = logIds(msg.ids);
+      if (ids.length) ask.ids = ids;
+      if (!send(ask)) {
         sendResponse({ type: "error", code: "core_disconnected", message: "코어에 연결되어 있지 않아요." });
         return false;
       }

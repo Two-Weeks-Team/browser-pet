@@ -47,7 +47,9 @@ async function refreshStatus() {
 }
 
 async function refreshLog() {
-  const reply = await chrome.runtime.sendMessage({ type: "get_log", limit: 50 }).catch(() => null);
+  // Opened from a dot: the rows it stood for come first, besides the 50 most recent.
+  const { panel_ids: ids = [] } = await chrome.storage.session.get("panel_ids").catch(() => ({}));
+  const reply = await chrome.runtime.sendMessage({ type: "get_log", limit: 50, ids }).catch(() => null);
   const list = $("log");
   if (!reply || reply.type !== "log") {
     list.replaceChildren();
@@ -60,6 +62,7 @@ async function refreshLog() {
     const meta = document.createElement("div");
     meta.className = "meta";
     meta.textContent = [
+      ...(r.picked ? ["누른 점"] : []),
       fmtTime(r.ts),
       RULE_NAMES[r.rule] || r.rule,
       OUTCOME_NAMES[r.outcome] || r.outcome,
@@ -152,6 +155,7 @@ $("history-perm").addEventListener("click", async () => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.hidden_sites) refreshHidden();
+  if (area === "session" && changes.panel_ids) refreshLog();
 });
 
 refreshStatus();

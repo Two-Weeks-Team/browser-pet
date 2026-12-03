@@ -163,3 +163,23 @@ test("an input report passes its age to the core, and only a sane age", async ()
     sw.done();
   }
 });
+
+test("opening the panel from a dot keeps the dot's ids for the panel; get_log asks the core for them", async () => {
+  const sw = await loadServiceWorker();
+  try {
+    const listen = sw.listeners.message[0];
+    listen({ type: "open_panel", ids: [8, 9, 8, "x", -1, 1.5, true] }, { tab: { id: 3 } }, () => {});
+    assert.deepEqual(sw.session.filter((o) => "panel_ids" in o), [{ panel_ids: [8, 9] }]);
+    listen({ type: "open_panel" }, { tab: { id: 3 } }, () => {}); // not from a dot: nothing pinned
+    assert.deepEqual(sw.session.filter((o) => "panel_ids" in o).at(-1), { panel_ids: [] });
+    listen({ type: "get_log", limit: 50, ids: [9, "y"] }, {}, () => {});
+    listen({ type: "get_log", limit: 50 }, {}, () => {});
+    const asks = sw.ports[0].sent.filter((m) => m.type === "get_log").map(({ req_id, ...m }) => m);
+    assert.deepEqual(asks, [
+      { type: "get_log", limit: 50, ids: [9] },
+      { type: "get_log", limit: 50 },
+    ]);
+  } finally {
+    sw.done();
+  }
+});

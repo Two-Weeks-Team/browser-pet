@@ -660,6 +660,32 @@ async def test_an_input_report_inside_the_grace_keeps_its_age(core):
     await a.close()
 
 
+async def test_get_log_puts_the_rows_asked_for_by_id_first_besides_the_recent_ones(core):
+    # The rows a dot stands for are older than the recent ones the panel asks for; asked for by id, they
+    # come first and marked, besides the recent rows, never twice.
+    dots = [await inject(core, revisit(page=f"https://a.example/dot-{i}", ev=f"dot-{i}")) for i in range(2)]
+    for i in range(5):
+        cand = revisit(page=f"https://a.example/later-{i}", ev=f"later-{i}")
+        cand["evidence_ids"] = []
+        await inject(core, cand)
+    other = await inject(core, revisit(page="https://a.example/other", ev="other", profile="p1"))
+    a = await ext(core, "p0")
+    picked = [dots[0]["utterance_id"], dots[1]["utterance_id"]]
+    await a.send({"type": "get_log", "limit": 3, "ids": [*picked, other["utterance_id"], "7", -1, True],
+                  "req_id": "r1"})
+    reply = await a.recv_type("log")
+    rows = reply["rows"]
+    assert [r["id"] for r in rows[:2]] == picked[::-1]  # newest first, like the rest
+    assert [r.get("picked") for r in rows] == [True, True, None, None, None]
+    assert len({r["id"] for r in rows}) == 5 and other["utterance_id"] not in {r["id"] for r in rows}
+    # A recent row that was also asked for is listed once, first.
+    await a.send({"type": "get_log", "limit": 3, "ids": [rows[2]["id"]], "req_id": "r2"})
+    again = (await a.recv_type("log"))["rows"]
+    assert [r["id"] for r in again] == [rows[2]["id"], rows[3]["id"], rows[4]["id"]]
+    assert again[0]["picked"] is True
+    await a.close()
+
+
 # --- CodeRabbit review ------------------------------------------------------------------------------
 
 
