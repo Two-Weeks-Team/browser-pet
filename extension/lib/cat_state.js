@@ -5,7 +5,7 @@ const BASE_STATES = new Set(["idle", "recording", "not_recording"]);
 export const BUBBLE_MS = 8000;
 
 export function init() {
-  return { name: "idle", base: "idle", text: null, links: [], utteranceId: null, hiddenUntil: 0 };
+  return { name: "idle", base: "idle", text: null, links: [], utteranceId: null, hiddenUntil: 0, waitingDot: null };
 }
 
 function withMessage(state, name, event) {
@@ -24,7 +24,11 @@ export function reduce(state, event) {
     case "speak":
       return withMessage(state, "bubble", event);
     case "dot":
-      if (state.name === "bubble") return state; // a bubble on screen wins; the dot is in the log
+      // A bubble on screen stays; the dot waits and shows when the bubble closes (the latest one wins).
+      if (state.name === "bubble") {
+        const { text, links, utteranceId } = withMessage(state, "dot", event);
+        return { ...state, waitingDot: { text, links, utteranceId } };
+      }
       return withMessage(state, "dot", event);
     case "cat_state": {
       if (!BASE_STATES.has(event.state)) return state;
@@ -32,9 +36,15 @@ export function reduce(state, event) {
       return { ...state, name: event.state, base: event.state };
     }
     case "bubble_timeout":
+    case "bubble_close": {
       if (state.name !== "bubble") return state;
-      if (event.utterance_id != null && event.utterance_id !== state.utteranceId) return state;
+      if (event.type === "bubble_timeout" && event.utterance_id != null && event.utterance_id !== state.utteranceId) {
+        return state;
+      }
+      const w = state.waitingDot;
+      if (w) return { ...state, name: "dot", text: w.text, links: w.links, utteranceId: w.utteranceId, waitingDot: null };
       return { ...state, name: state.base, text: null, links: [], utteranceId: null };
+    }
     case "cat_click":
       if (state.name !== "dot") return state;
       return { ...state, name: "bubble" };

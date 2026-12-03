@@ -226,6 +226,8 @@
     if ((e.key === "Enter" || e.key === " ") && e.target === cat) {
       e.preventDefault();
       activate();
+    } else if (e.key === "Escape" && state.name === "bubble") {
+      dispatch({ type: "bubble_close" }); // a dot that waited behind the bubble comes out now
     }
   });
 

@@ -177,6 +177,30 @@ def test_typing_in_an_iframe_defers(env):
     page.close()
 
 
+def test_dot_arriving_during_a_bubble_waits_and_opens_later(env):
+    """B is over its hourly cap (test_c4), so every candidate for B becomes a dot."""
+    page = env.open("B", "dot-wait-1")
+    vp = page.viewport_size
+    cat = (vp["width"] - 16 - 33, vp["height"] - 16 - 33)
+    first = inject(env, rule="revisit", profile="B", page=env.page_url("dot-wait-1"), evidence_ids=["dot-wait-1"],
+                   facts=revisit_facts())
+    assert first["outcome"] == "dot"
+    time.sleep(0.5)
+    page.bring_to_front()
+    page.mouse.click(*cat)  # opens the first dot as a bubble
+    assert wait(lambda: shown_at(env, first["utterance_id"]), 3)
+    page.mouse.move(10, 10)  # off the cat and the bubble, so the bubble's timer runs
+    page.evaluate("history.pushState({}, '', '/p/dot-wait-2')")
+    time.sleep(1.5)  # the content script reports the new address within a second
+    second = inject(env, rule="revisit", profile="B", page=env.page_url("dot-wait-2"), evidence_ids=["dot-wait-2"],
+                    facts=revisit_facts())
+    assert second["outcome"] == "dot"
+    time.sleep(8.5)  # the first bubble times out; the waiting dot shows
+    page.mouse.click(*cat)
+    assert wait(lambda: shown_at(env, second["utterance_id"]), 3), "the dot that waited behind a bubble was lost"
+    page.close()
+
+
 def test_markup_in_title_not_executed(env):
     page = env.open("C", "markup")
     d = inject(env, rule="revisit", profile="C", page=env.page_url("markup"), evidence_ids=["visit-markup"],

@@ -53,3 +53,48 @@ test("click on idle and unknown events leave state alone", () => {
 test("cat_state with bubble or dot names is ignored (needs text)", () => {
   assert.equal(reduce(init(), { type: "cat_state", state: "bubble" }).name, "idle");
 });
+
+test("a dot that arrives while a bubble is open waits and shows when the bubble closes", () => {
+  let s = reduce(init(), { type: "speak", text: "first", links: [], utterance_id: 1 });
+  s = reduce(s, { type: "dot", text: "second", links: [{ url: "https://a.example/2", title: "2" }], utterance_id: 2 });
+  assert.equal(s.name, "bubble");
+  assert.equal(s.utteranceId, 1);
+  assert.equal(s.text, "first");
+  s = reduce(s, { type: "bubble_timeout", utterance_id: 1 });
+  assert.equal(s.name, "dot");
+  assert.equal(s.utteranceId, 2);
+  assert.equal(s.text, "second");
+  s = reduce(s, { type: "cat_click" });
+  assert.equal(s.name, "bubble");
+  assert.equal(s.utteranceId, 2);
+  s = reduce(s, { type: "bubble_timeout", utterance_id: 2 });
+  assert.equal(s.name, "idle");
+});
+
+test("a waiting dot survives a stale timeout and a newer bubble", () => {
+  let s = reduce(init(), { type: "speak", text: "first", links: [], utterance_id: 1 });
+  s = reduce(s, { type: "dot", text: "second", links: [], utterance_id: 2 });
+  s = reduce(s, { type: "bubble_timeout", utterance_id: 0 });
+  assert.equal(s.name, "bubble");
+  s = reduce(s, { type: "speak", text: "third", links: [], utterance_id: 3 });
+  s = reduce(s, { type: "bubble_timeout", utterance_id: 3 });
+  assert.equal(s.name, "dot");
+  assert.equal(s.utteranceId, 2);
+});
+
+test("the latest of several waiting dots is kept", () => {
+  let s = reduce(init(), { type: "speak", text: "first", links: [], utterance_id: 1 });
+  s = reduce(s, { type: "dot", text: "a", links: [], utterance_id: 2 });
+  s = reduce(s, { type: "dot", text: "b", links: [], utterance_id: 3 });
+  s = reduce(s, { type: "bubble_timeout", utterance_id: 1 });
+  assert.equal(s.utteranceId, 3);
+  assert.equal(s.text, "b");
+});
+
+test("closing the bubble by hand also brings out a waiting dot", () => {
+  let s = reduce(init(), { type: "speak", text: "first", links: [], utterance_id: 1 });
+  s = reduce(s, { type: "dot", text: "second", links: [], utterance_id: 2 });
+  s = reduce(s, { type: "bubble_close" });
+  assert.equal(s.name, "dot");
+  assert.equal(s.utteranceId, 2);
+});
