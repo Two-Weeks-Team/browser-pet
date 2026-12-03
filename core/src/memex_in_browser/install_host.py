@@ -177,7 +177,9 @@ def install_host(
 
     When no manifest can be written, or relay.json cannot be, every file this run wrote is put back as it
     was (new manifests removed) and the error is raised. When some manifests are written and a later
-    folder fails, those are kept and recorded in relay.json, and the error is raised."""
+    folder fails, those are kept and recorded in relay.json, and the error is raised. A relay.json that is
+    there but cannot be read or parsed fails the install before anything is changed: its record of the
+    manifests that use the wrapper would be lost."""
     if not _ID.fullmatch(extension_id):
         raise ValueError(f"not a Chrome extension id: {extension_id!r}")
     for b in browsers:
@@ -186,6 +188,7 @@ def install_host(
     h = Path(h).absolute()
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _holding(h):  # one install or uninstall of a data folder at a time
+        recorded = _recorded_manifests(h)
         wrapper = _wrapper(h)
         wrapper.parent.mkdir(mode=0o700, exist_ok=True)
         if launch is None:
@@ -219,7 +222,7 @@ def install_host(
                     raise  # nothing written, or a file not back yet: the whole install is put back as it was
                 failed = e  # the manifests already written are kept and recorded below
             # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
-            manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
+            manifests = sorted({*recorded, *(str(t) for t in written)})
             undo.write(h / "relay.json",
                        json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
         except BaseException as e:
@@ -234,11 +237,18 @@ def install_host(
 
 
 def _recorded_manifests(h: Path) -> list[str]:
+    """The manifests relay.json records; none when there is no relay.json. One that is there but cannot be
+    read or parsed raises, naming it."""
+    relay = Path(h) / "relay.json"
     try:
-        data = json.loads((Path(h) / "relay.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(relay.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except (FileNotFoundError, NotADirectoryError):
         return []
-    found = data.get("manifests") if isinstance(data, dict) else None
+    except (OSError, ValueError) as e:
+        raise OSError(f"could not read {relay} ({e}); nothing was changed") from e
+    found = data.get("manifests")
     return [m for m in found if isinstance(m, str)] if isinstance(found, list) else []
 
 

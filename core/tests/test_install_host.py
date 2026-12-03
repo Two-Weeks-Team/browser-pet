@@ -492,3 +492,43 @@ def test_an_install_or_uninstall_waits_while_another_holds_the_data_folder(tmp_p
     assert not done.is_alive() and errors == []
     manifest = a / f"{HOST_NAME}.json"
     assert manifest.exists() == (action == "install")
+
+
+@pytest.mark.parametrize("damage", ["unreadable", "not json"])
+def test_an_install_over_a_relay_json_it_cannot_read_changes_nothing(tmp_path, damage):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    [old] = install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                         launch=["/usr/bin/true"])
+    relay, wrapper = h / "relay.json", h / "bin" / "mib-relay"
+    if damage == "not json":
+        relay.write_text('{"launch": ["/usr/bin/true"], "manif')
+    before = {p: (p.stat().st_ino, p.read_bytes()) for p in (relay, wrapper, old)}
+    if damage == "unreadable":
+        relay.chmod(0)
+    try:
+        with pytest.raises(OSError) as e:
+            install_host(extension_id="b" * 32, h=h, python=tmp_path / "other-python", browsers=(), extra_dirs=[b],
+                         launch=["/usr/bin/false"])
+    finally:
+        relay.chmod(0o600)
+    assert str(relay) in str(e.value)
+    assert {p: (p.stat().st_ino, p.read_bytes()) for p in (relay, wrapper, old)} == before
+    assert not (b / f"{HOST_NAME}.json").exists()
+    assert sorted(p.name for p in h.iterdir()) == ["bin", "relay.json"]
+
+
+def test_the_cli_install_fails_and_names_a_relay_json_it_cannot_read(tmp_path, monkeypatch, capsys):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    args = ["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]", "--extra-dir"]
+    assert ih.main([*args, str(a)]) == 0
+    relay = h / "relay.json"
+    relay.chmod(0)
+    capsys.readouterr()
+    try:
+        rc = ih.main([*args, str(b)])
+    finally:
+        relay.chmod(0o600)
+    err = capsys.readouterr().err
+    assert rc == 1 and str(relay) in err
+    assert not (b / f"{HOST_NAME}.json").exists()
