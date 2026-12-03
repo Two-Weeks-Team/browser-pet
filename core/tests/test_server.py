@@ -498,3 +498,19 @@ async def test_nan_dwell_dropped_not_disconnected(core):
     cand["facts"]["dwell_seconds"] = "NaN"
     d = await inject(core, cand)
     assert (d["outcome"], d["reason"]) == ("drop", "no_evidence")
+
+
+
+@pytest.mark.parametrize("hello", [{"type": "hello", "client": "cli", "protocol": 1}, None])
+async def test_shutdown_does_not_wait_for_idle_clients(tmp_home, hello):
+    ready = asyncio.Event()
+    task = asyncio.create_task(serve(tmp_home, ready=ready))
+    await asyncio.wait_for(ready.wait(), 5)
+    c = await connect(tmp_home)
+    if hello:
+        await c.send(hello)
+    await settle()
+    task.cancel()
+    done, _ = await asyncio.wait({task}, timeout=3)
+    await c.close()
+    assert task in done, "core shutdown waited for an idle client"

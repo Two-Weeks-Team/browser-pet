@@ -116,7 +116,8 @@ class Core:
         self.defer_max = timedelta(seconds=defer_max_s)
         self.device_id = device_id(h)
         self.store = Store(db_path(h))
-        self.conns: set[Conn] = set()
+        self.conns: set[Conn] = set()  # extension connections that said hello
+        self.open_conns: set[Conn] = set()  # every open connection, closed on shutdown
         self.deferred: dict[str, list[Deferred]] = {}
         self.soul_file = ensure_soul(h)
         self.soul_error: str | None = None
@@ -257,11 +258,13 @@ class Core:
     # connections
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         conn = Conn(writer)
+        self.open_conns.add(conn)
         try:
             await self._serve_conn(conn, reader)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
+            self.open_conns.discard(conn)
             self.conns.discard(conn)
             if conn.profile_id and conn.tabs:
                 conn.tabs.clear()
@@ -426,12 +429,17 @@ async def serve(
         ]
         try:
             async with server:
-                await server.serve_forever()
+                # Not serve_forever(): on cancel it waits for every connection to close by itself, so one idle
+                # client would hold up shutdown. Wait here instead and close all clients before leaving.
+                await server.start_serving()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    for c in list(core.open_conns):
+                        c.writer.close()
         finally:
             for t in tasks:
                 t.cancel()
-            for c in list(core.conns):
-                c.writer.close()
     finally:
         if server is not None:
             server.close()
