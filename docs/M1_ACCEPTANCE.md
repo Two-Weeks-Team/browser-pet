@@ -16,11 +16,12 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 190 passed |
-| `node --test 'extension/tests/*.test.js'` | 51 passed |
-| `swift test --package-path app` | 14 tests, 0 failures |
+| `.venv/bin/pytest core/tests -q` | 204 passed |
+| `node --test 'extension/tests/*.test.js'` | 63 passed |
+| `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
-| `.venv/bin/pytest e2e -q` | 13 passed in 42.7 s; the tests that read the log also pass alone and in another order |
+| `.venv/bin/pytest e2e -q` | 16 passed in 52.9 s |
+| The same 16 E2E tests with the collected IDs reversed (`-p no:randomly`) | 16 passed in 50.8 s |
 | `.venv/bin/pytest e2e/test_m1.py::test_core_restart_reconnects -q` | 1 passed (the restart test on its own) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
 
