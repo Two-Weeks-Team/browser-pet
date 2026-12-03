@@ -17,10 +17,10 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 | Command | Result |
 |---|---|
 | `python -m pytest core/tests -q` | 106 passed |
-| `node --test 'extension/tests/*.test.js'` | 21 passed |
+| `node --test 'extension/tests/*.test.js'` | 30 passed |
 | `swift test --package-path app` | 12 tests, 0 failures |
 | `python scripts/check_versions.py` | exit 0 (core, extension and app all `0.1.0`; CHANGELOG skipped, see rulings) |
-| `python -m pytest e2e -q -p no:playwright` | 9 passed in 24.75 s (run 5 times over the work, all green) |
+| `python -m pytest e2e -q -p no:playwright` | 10 passed in 27.9 s (green on every run over the work, the last two back to back) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
 
 CI (`.github/workflows/ci.yml`, macos-15) runs the first four. The E2E suite and app signing run locally only: E2E needs three browser windows and a native messaging host, and signing needs this Mac's keychain.
@@ -50,6 +50,13 @@ CI (`.github/workflows/ci.yml`, macos-15) runs the first four. The E2E suite and
 - `scripts/build_app.sh` builds `dist/Memex in Browser.app`: the Swift menu bar app, a pinned python-build-standalone (SHA-256 checked) and the core installed into it. It signs every Mach-O file inside, then the bundle, with this Mac's `Apple Development` certificate (`--options runtime`). No notarisation and no distribution.
 - Measured on the signed build: the app starts its bundled core and `mib status --json` answers; the menu shows the soul error text when `soul.md` is broken (`docs/m1-evidence/menubar.png`, `docs/m1-evidence/menubar-soul-error.png`).
 - Status requests time out after 3 s, so a core that accepts but never answers cannot stack requests (`testStatusTimesOutWhenCoreDoesNotAnswer`).
+
+## Review fixes on the pull request
+
+Codex review found two P2 issues. Each fix was written test first.
+
+- **Profile ID race.** On a fresh install the native connection and the side panel could both find no `profile_id` and store different UUIDs. The first-time setup is now shared (`extension/lib/profile.js`). Test: `concurrent first calls share one profile id` (failed with `id-1` vs `id-2` before the fix).
+- **Bubbles marked shown while unseen.** A bubble for a background tab, or for a site where the cat was hidden, sent `shown` at once and its 8 s timer ran out unseen. `shown` and the timer now wait until the tab is visible and the cat is on the page (`extension/lib/bubble_gate.js`). Tests: the `bubble_gate.test.js` cases, and E2E `test_hidden_cat_does_not_acknowledge` (failed on the old content script). Playwright keeps every page "visible" (new tab, headed window and minimised window all report `visible`), so the background-tab path is covered by unit tests only.
 
 ## Owner checks in a real Chrome
 
