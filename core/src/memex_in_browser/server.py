@@ -148,7 +148,7 @@ class Core:
         return (st.st_mtime_ns, st.st_size)
 
     def _initial_soul(self) -> Soul:
-        from .soul import default_soul_text, parse_soul
+        from .soul import default_soul_text, parse_soul, silent_soul
 
         self.soul_stat = self._stat()
         try:
@@ -158,11 +158,12 @@ class Core:
         else:
             self._remember(soul)
             return soul
-        # soul.md is broken: use the last soul that parsed, and the bundled default only when there is none.
+        # soul.md is broken: use the last soul that parsed. With none, the user's settings cannot be
+        # known, so every rule is off until the file is fixed (the error is shown in the status).
         try:
             return load_soul(last_good_soul_path(self.h))
         except Exception:  # noqa: BLE001
-            return parse_soul(default_soul_text())
+            return silent_soul(parse_soul(default_soul_text()))
 
     def _remember(self, soul: Soul) -> None:
         """Keep a private copy of a soul that parsed, so a restart with a broken file keeps its rules."""

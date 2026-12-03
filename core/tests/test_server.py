@@ -455,6 +455,35 @@ async def test_restart_with_broken_soul_keeps_last_valid_soul(tmp_home):
     assert copy.read_text(encoding="utf-8") == custom  # a broken file never replaces the copy
 
 
+async def test_first_start_with_a_broken_soul_and_no_copy_turns_every_rule_off(tmp_home):
+    """With no soul that ever parsed, the user's settings cannot be known: show the error, say nothing."""
+    from memex_in_browser.paths import last_good_soul_path
+
+    soul_path(tmp_home).write_text(default_soul_text().replace("name: 보리", "name: 2026-13-01"), encoding="utf-8")
+    async with started(tmp_home, soul_poll_s=0.1):
+        st = await status(tmp_home)
+        assert st["soul_error"]
+        for cand in (FEED, revisit()):
+            d = await inject(tmp_home, cand)
+            assert (d["outcome"], d["reason"]) == ("drop", "rule_disabled"), cand["rule"]
+        assert not last_good_soul_path(tmp_home).exists()
+        # Fixing the file brings the rules back without a restart.
+        soul_path(tmp_home).write_text(default_soul_text(), encoding="utf-8")
+        st = await _wait_status(tmp_home, lambda s: s["soul_error"] is None)
+        d = await inject(tmp_home, FEED)
+        assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+
+
+async def test_first_start_without_a_soul_writes_and_uses_the_bundled_one(tmp_home):
+    assert not soul_path(tmp_home).exists()
+    async with started(tmp_home):
+        assert soul_path(tmp_home).read_text(encoding="utf-8") == default_soul_text()
+        st = await status(tmp_home)
+        assert st["soul_error"] is None and st["soul_name"] == "보리"
+        d = await inject(tmp_home, FEED)
+        assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+
+
 async def test_reload_updates_last_valid_copy(core):
     from memex_in_browser.paths import last_good_soul_path
 

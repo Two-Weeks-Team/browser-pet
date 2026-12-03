@@ -6,7 +6,7 @@ import hashlib
 import os
 import string
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
@@ -190,6 +190,12 @@ def load_soul(path: Path) -> Soul:
     except OSError as e:
         raise SoulError(f"{Path(path).name}: cannot read ({e.strerror})") from e
     return parse_soul(text)
+
+
+def silent_soul(soul: Soul) -> Soul:
+    """The same soul with every rule turned off, used when no soul.md has ever parsed."""
+    rules = {k: replace(v, enabled=False) for k, v in soul.rules.items()}
+    return replace(soul, rules=rules, version="silent:" + soul.version, source="")
 
 
 def default_soul_text() -> str:
