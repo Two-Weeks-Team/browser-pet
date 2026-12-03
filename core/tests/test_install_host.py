@@ -190,3 +190,19 @@ def test_uninstall_leaves_a_manifest_that_belongs_to_another_mib_home(tmp_path):
     assert json.loads(chrome.read_text())["path"] == str(theirs / "bin" / "mib-relay")
     assert "another" in r.stderr or "not ours" in r.stderr or str(chrome) in r.stderr
     assert (theirs / "bin" / "mib-relay").exists()
+
+
+def test_a_failed_install_still_records_the_manifests_it_wrote(tmp_path):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a], launch=())
+    with pytest.raises(OSError):
+        install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(),
+                     extra_dirs=[b, blocker / "sub"], launch=())
+    recorded = json.loads((h / "relay.json").read_text())["manifests"]
+    assert str(b / f"{HOST_NAME}.json") in recorded and str(a / f"{HOST_NAME}.json") in recorded
+    # Removing a keeps the wrapper that b's manifest still uses.
+    uninstall_host(h=h, browsers=(), extra_dirs=[a])
+    assert (h / "bin" / "mib-relay").exists()
+

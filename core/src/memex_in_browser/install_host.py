@@ -108,15 +108,18 @@ def install_host(
         "allowed_origins": [f"chrome-extension://{extension_id}/"],
     }
     written = []
-    for d in _manifest_dirs(browsers, extra_dirs):
-        d.mkdir(parents=True, exist_ok=True)
-        target = d / f"{HOST_NAME}.json"
-        _write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
-        written.append(target)
-    # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
-    manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
-    _write(h / "relay.json", json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n",
-           0o600)
+    try:
+        for d in _manifest_dirs(browsers, extra_dirs):
+            d.mkdir(parents=True, exist_ok=True)
+            target = d / f"{HOST_NAME}.json"
+            _write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
+            written.append(target)
+    finally:
+        # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
+        # It is written even when a later folder fails, so the manifests already written are not forgotten.
+        manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
+        _write(h / "relay.json",
+               json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
     return written
 
 
