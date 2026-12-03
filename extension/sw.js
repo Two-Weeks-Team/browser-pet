@@ -170,12 +170,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   switch (msg.type) {
     case "tab": {
       if (tabId == null) return false;
-      const m = { type: "tab", tab_id: tabId, url: String(msg.url || ""), typing: !!msg.typing, visible: !!msg.visible };
+      const m = { type: "tab", tab_id: tabId, url: String(msg.url || ""), visible: !!msg.visible };
       tabs.set(tabId, m);
       send(m);
       sendResponse({ connected });
       return false;
     }
+    case "input":
+      // From content/input.js in the page or one of its frames: typing happened now.
+      if (tabId != null) send({ type: "input", tab_id: tabId });
+      return false;
     case "shown":
       if (Number.isInteger(msg.utterance_id)) send({ type: "shown", utterance_id: msg.utterance_id });
       return false;
@@ -209,9 +213,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+function forgetTab(tabId) {
   tabs.delete(tabId);
   send({ type: "tab_closed", tab_id: tabId });
+}
+
+chrome.tabs.onRemoved.addListener(forgetTab);
+// A tab that starts loading another document forgets the old page, its typing included; the new page
+// reports itself again if the cat runs there.
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === "loading") forgetTab(tabId);
 });
 
 // The toolbar button always opens the side panel too, so the panel stays reachable

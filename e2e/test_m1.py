@@ -143,6 +143,21 @@ def test_typing_defers(env):
     page.close()
 
 
+def test_typing_lapses_when_the_tab_leaves_the_page(env):
+    """Typing, then leaving for a page the extension does not run on, must not hold speech in other tabs."""
+    page = env.open("A", "leave-while-typing")
+    page.click("#note")
+    page.keyboard.type("abc", delay=30)
+    page.goto("about:blank")
+    other = env.open("A", "after-leave")
+    time.sleep(2.1)
+    d = inject(env, rule="revisit", profile="A", page=env.page_url("after-leave"), evidence_ids=["after-leave"],
+               facts=revisit_facts())
+    assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+    other.close()
+    page.close()
+
+
 def test_markup_in_title_not_executed(env):
     page = env.open("C", "markup")
     d = inject(env, rule="revisit", profile="C", page=env.page_url("markup"), evidence_ids=["visit-markup"],

@@ -534,3 +534,39 @@ async def test_candidate_without_rule_name_is_refused_not_logged(core, rule):
     reply = await cli(core, {"type": "inject", "candidate": cand}, "error")
     assert reply["code"] == "bad_candidate"
     assert sqlite3.connect(db_path(core)).execute("SELECT count(*) FROM utterance_log").fetchone()[0] == 0
+
+
+@pytest.fixture
+async def core_grace(tmp_home):
+    async with started(tmp_home, soul_poll_s=0.1, typing_grace_s=0.3):
+        yield tmp_home
+
+
+async def test_input_ping_defers_and_releases_after_grace_without_more_messages(core_grace):
+    a = await ext(core_grace, "p0", tabs=[(1, "https://a.example/x")])
+    await a.send({"type": "input", "tab_id": 1})
+    await settle()
+    d = await inject(core_grace, revisit())
+    assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    # No further message: the typing state lapses after the grace period and the bubble goes out.
+    msg = await a.recv_type("speak", timeout=2)
+    assert msg["tab_id"] == 1
+    await a.close()
+
+
+async def test_stuck_typing_flag_lapses(core_grace):
+    a = await ext(core_grace, "p0", tabs=[(1, "https://a.example/x"), (2, "https://a.example/y")])
+    # The last report from tab 1 said typing and nothing ever said it stopped (e.g. it navigated away).
+    await a.send({"type": "tab", "tab_id": 1, "url": "https://a.example/x", "typing": True, "visible": True})
+    await asyncio.sleep(0.5)
+    d = await inject(core_grace, revisit(page="https://a.example/y"))
+    assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+    await a.close()
+
+
+async def test_input_from_unknown_tab_counts(core_grace):
+    a = await ext(core_grace, "p0")
+    await a.send({"type": "input", "tab_id": 9})  # an iframe can report before its tab did
+    await settle()
+    assert (await inject(core_grace, revisit()))["reason"] == "typing"
+    await a.close()

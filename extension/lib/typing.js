@@ -1,9 +1,13 @@
-// Detects that the user is typing. It only notes that an event happened; it never reads
+// Notices that the user is typing. It only notes that an event happened; it never reads
 // what is typed (no .value, no key codes).
+//
+// Typing is reported as "input happened now", at most once per minGapMs while it goes on. The core
+// keeps the time of the last report and treats the profile as typing for a short grace period after
+// it, so a tab or frame that stops reporting (navigated away, closed, crashed) cannot hold speech.
 
 const TEXT_INPUT_TYPES = new Set(["", "text", "search", "email", "url", "tel", "password", "number"]);
 
-function isEditable(target) {
+export function isEditable(target) {
   if (!target || typeof target !== "object") return false;
   if (target.isContentEditable === true) return true;
   const tag = typeof target.tagName === "string" ? target.tagName.toUpperCase() : "";
@@ -16,44 +20,16 @@ function isEditable(target) {
   return false;
 }
 
-export function createTypingTracker({ onChange, idleMs = 2000, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let typing = false;
-  let timer = null;
-
-  function set(value) {
-    if (value === typing) return;
-    typing = value;
-    onChange(value);
-  }
-
-  function stop() {
-    if (timer !== null) {
-      clearTimer(timer);
-      timer = null;
-    }
-    set(false);
-  }
+export function createInputReporter({ report, now = () => Date.now(), minGapMs = 500 }) {
+  let last = -Infinity;
 
   function handleEvent(evt) {
-    if (!evt || !isEditable(evt.target)) return;
-    switch (evt.type) {
-      case "input":
-      case "keydown":
-        set(true);
-        if (timer !== null) clearTimer(timer);
-        timer = setTimer(() => {
-          timer = null;
-          set(false);
-        }, idleMs);
-        break;
-      case "focusout":
-        stop();
-        break;
-      case "focusin":
-      default:
-        break;
-    }
+    if (!evt || (evt.type !== "input" && evt.type !== "keydown") || !isEditable(evt.target)) return;
+    const t = now();
+    if (t - last < minGapMs) return;
+    last = t;
+    report();
   }
 
-  return { handleEvent, isTyping: () => typing };
+  return { handleEvent };
 }

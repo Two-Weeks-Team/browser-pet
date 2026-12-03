@@ -1,84 +1,64 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createTypingTracker } from "../lib/typing.js";
+import { createInputReporter } from "../lib/typing.js";
 
-function fakeTimers() {
+function setup(minGapMs = 500) {
   let now = 0;
-  let seq = 0;
-  const timers = new Map();
-  return {
-    set(fn, ms) {
-      const id = ++seq;
-      timers.set(id, { fn, at: now + ms });
-      return id;
-    },
-    clear(id) {
-      timers.delete(id);
-    },
-    run(ms) {
-      now += ms;
-      for (const [id, t] of [...timers]) {
-        if (t.at <= now) {
-          timers.delete(id);
-          t.fn();
-        }
-      }
-    },
-  };
+  const reports = [];
+  const r = createInputReporter({ report: () => reports.push(now), now: () => now, minGapMs });
+  return { r, reports, advance: (ms) => (now += ms) };
 }
 
-const input = () => ({ tagName: "INPUT", isContentEditable: false, get value() { throw new Error("read value"); } });
-
-test("typing tracker never reads value", () => {
-  const target = input();
-  const calls = [];
-  const timers = fakeTimers();
-  const t = createTypingTracker({ onChange: (v) => calls.push(v), setTimer: timers.set, clearTimer: timers.clear });
-  t.handleEvent({ type: "input", target });
-  timers.run(2000);
-  assert.deepEqual(calls, [true, false]);
+const input = (type) => ({
+  tagName: "INPUT",
+  isContentEditable: false,
+  getAttribute: (name) => (name === "type" ? type ?? null : null),
+  get value() {
+    throw new Error("read value");
+  },
 });
 
-test("ignores non-editable targets", () => {
-  const calls = [];
-  const timers = fakeTimers();
-  const t = createTypingTracker({ onChange: (v) => calls.push(v), setTimer: timers.set, clearTimer: timers.clear });
-  t.handleEvent({ type: "keydown", target: { tagName: "DIV", isContentEditable: false } });
-  t.handleEvent({ type: "input", target: null });
-  timers.run(5000);
-  assert.deepEqual(calls, []);
+test("an input event in a text field is reported, and the value is never read", () => {
+  const { r, reports } = setup();
+  r.handleEvent({ type: "input", target: input() });
+  assert.deepEqual(reports, [0]);
 });
 
-test("contenteditable and textarea count; repeated keys extend the idle window", () => {
-  const calls = [];
-  const timers = fakeTimers();
-  const t = createTypingTracker({ onChange: (v) => calls.push(v), setTimer: timers.set, clearTimer: timers.clear });
-  t.handleEvent({ type: "keydown", target: { tagName: "DIV", isContentEditable: true } });
-  timers.run(1500);
-  t.handleEvent({ type: "keydown", target: { tagName: "TEXTAREA", isContentEditable: false } });
-  timers.run(1500);
-  assert.deepEqual(calls, [true]);
-  timers.run(600);
-  assert.deepEqual(calls, [true, false]);
+test("non-editable targets are ignored", () => {
+  const { r, reports } = setup();
+  r.handleEvent({ type: "keydown", target: { tagName: "DIV", isContentEditable: false } });
+  r.handleEvent({ type: "input", target: null });
+  assert.deepEqual(reports, []);
 });
 
-test("focusout ends typing at once; focusin alone does not start it", () => {
-  const calls = [];
-  const timers = fakeTimers();
-  const t = createTypingTracker({ onChange: (v) => calls.push(v), setTimer: timers.set, clearTimer: timers.clear });
-  t.handleEvent({ type: "focusin", target: input() });
-  assert.deepEqual(calls, []);
-  t.handleEvent({ type: "input", target: input() });
-  t.handleEvent({ type: "focusout", target: input() });
-  assert.deepEqual(calls, [true, false]);
-  timers.run(5000);
-  assert.deepEqual(calls, [true, false]);
+test("contenteditable and textarea count", () => {
+  const { r, reports, advance } = setup();
+  r.handleEvent({ type: "keydown", target: { tagName: "DIV", isContentEditable: true } });
+  advance(600);
+  r.handleEvent({ type: "keydown", target: { tagName: "TEXTAREA", isContentEditable: false } });
+  assert.deepEqual(reports, [0, 600]);
+});
+
+test("focus changes alone are not typing", () => {
+  const { r, reports } = setup();
+  r.handleEvent({ type: "focusin", target: input() });
+  r.handleEvent({ type: "focusout", target: input() });
+  assert.deepEqual(reports, []);
 });
 
 test("non-text input types such as checkbox are ignored", () => {
-  const calls = [];
-  const timers = fakeTimers();
-  const t = createTypingTracker({ onChange: (v) => calls.push(v), setTimer: timers.set, clearTimer: timers.clear });
-  t.handleEvent({ type: "input", target: { tagName: "INPUT", type: "checkbox", isContentEditable: false } });
-  assert.deepEqual(calls, []);
+  const { r, reports } = setup();
+  r.handleEvent({ type: "input", target: input("checkbox") });
+  r.handleEvent({ type: "input", target: input("range") });
+  assert.deepEqual(reports, []);
+});
+
+test("reports are spaced by at least minGapMs while typing continues", () => {
+  const { r, reports, advance } = setup(500);
+  for (let i = 0; i < 12; i++) {
+    r.handleEvent({ type: "keydown", target: input("text") });
+    advance(100);
+  }
+  // keys at 0..1100 ms: reported at 0, 500 and 1000
+  assert.deepEqual(reports, [0, 500, 1000]);
 });

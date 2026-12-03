@@ -30,6 +30,16 @@
         "content/cat.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content/input.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "side_panel": {

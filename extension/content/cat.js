@@ -7,13 +7,11 @@
   globalThis.__mibCatLoaded = true;
 
   const url = (p) => chrome.runtime.getURL(p);
-  const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createTypingTracker }, { createBubbleGate }] =
-    await Promise.all([
-      import(url("lib/cat_state.js")),
-      import(url("lib/bubble.js")),
-      import(url("lib/typing.js")),
-      import(url("lib/bubble_gate.js")),
-    ]);
+  const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createBubbleGate }] = await Promise.all([
+    import(url("lib/cat_state.js")),
+    import(url("lib/bubble.js")),
+    import(url("lib/bubble_gate.js")),
+  ]);
 
   const origin = location.origin;
   const posKey = "pos:" + origin;
@@ -170,31 +168,12 @@
     if (state.name === "bubble") startBubbleTimer();
   });
 
-  // ---- tab state ----
-  let typing = false;
+  // ---- tab state (typing is reported by content/input.js) ----
   let lastUrl = location.href;
   function reportTab() {
     lastUrl = location.href;
     const visible = !gate.removed && document.visibilityState === "visible";
-    send({ type: "tab", url: location.href, typing, visible });
-  }
-  const tracker = createTypingTracker({
-    onChange: (value) => {
-      typing = value;
-      reportTab();
-    },
-  });
-  for (const type of ["focusin", "input", "keydown", "focusout"]) {
-    document.addEventListener(
-      type,
-      (e) => {
-        const path = typeof e.composedPath === "function" ? e.composedPath() : [];
-        const target = path.length ? path[0] : e.target;
-        if (target === host) return;
-        tracker.handleEvent({ type, target });
-      },
-      { capture: true, passive: true },
-    );
+    send({ type: "tab", url: location.href, visible });
   }
   document.addEventListener("visibilitychange", () => {
     reportTab();

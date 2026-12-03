@@ -25,6 +25,7 @@ from .soul import Soul, SoulError, ensure_soul, load_soul
 from .store import LogRow, Store
 
 LOG_LIMIT_MAX = 500
+TYPING_GRACE_S = 2.0  # typing counts for this long after the last input report
 
 
 class AlreadyRunning(RuntimeError):
@@ -39,8 +40,8 @@ def utc_now() -> datetime:
 class Tab:
     url: str
     key: str
-    typing: bool
     visible: bool
+    last_input: datetime | None = None  # when this tab (or one of its frames) last reported typing
 
 
 @dataclass(eq=False)
@@ -113,10 +114,12 @@ def _row_json(r: LogRow) -> dict:
 
 
 class Core:
-    def __init__(self, h: Path, *, defer_max_s: float, clock: Callable[[], datetime]) -> None:
+    def __init__(self, h: Path, *, defer_max_s: float, clock: Callable[[], datetime],
+                 typing_grace_s: float = TYPING_GRACE_S) -> None:
         self.h = h
         self.clock = clock
         self.defer_max = timedelta(seconds=defer_max_s)
+        self.typing_grace = timedelta(seconds=typing_grace_s)
         self.device_id = device_id(h)
         self.store = Store(db_path(h))
         self.conns: set[Conn] = set()  # extension connections that said hello
@@ -187,8 +190,13 @@ class Core:
                 await c.send(msg)
 
     # profiles
+    def _tab_typing(self, t: Tab, now: datetime) -> bool:
+        return t.last_input is not None and now - t.last_input < self.typing_grace
+
     def _profile_typing(self, profile_id: str) -> bool:
-        return any(t.typing for c in self.conns if c.profile_id == profile_id for t in c.tabs.values())
+        # Typing is a time, not a flag: it lapses by itself, so a tab that stopped reporting cannot hold speech.
+        now = self.clock()
+        return any(self._tab_typing(t, now) for c in self.conns if c.profile_id == profile_id for t in c.tabs.values())
 
     def status(self) -> dict:
         live = {c.profile_id: c.profile_name for c in self.conns if c.client == "extension" and c.profile_id}
@@ -243,6 +251,13 @@ class Core:
         waiting = self.deferred.pop(profile_id, [])
         for item in waiting:
             await self.process(item.candidate, deadline=item.deadline)
+
+    async def tick(self) -> None:
+        """Periodic: drop deferred candidates past their deadline, decide again where typing has lapsed."""
+        self.expire_deferred()
+        for profile_id in list(self.deferred):
+            if not self._profile_typing(profile_id):
+                await self.retry_deferred(profile_id)
 
     def expire_deferred(self) -> None:
         now = self.clock()
@@ -352,13 +367,21 @@ class Core:
         if kind == "tab":
             tab_id = msg.get("tab_id")
             url = str(msg.get("url") or "")
-            was_typing = self._profile_typing(conn.profile_id)
-            conn.tabs[tab_id] = Tab(url, normalize_url(url), bool(msg.get("typing")), bool(msg.get("visible", True)))
-            if was_typing and not self._profile_typing(conn.profile_id):
-                await self.retry_deferred(conn.profile_id)
+            key = normalize_url(url)
+            old = conn.tabs.get(tab_id)
+            # Keep the last input time while the tab stays on the same page; a new page starts clean.
+            last_input = old.last_input if old is not None and old.key in (key, "") else None
+            if msg.get("typing") is True:  # older extensions report a flag; treat it as one input now
+                last_input = self.clock()
+            conn.tabs[tab_id] = Tab(url, key, bool(msg.get("visible", True)), last_input)
+        elif kind == "input":
+            tab_id = msg.get("tab_id")
+            tab = conn.tabs.get(tab_id)
+            if tab is None:  # a frame can report input before its tab reported the page
+                tab = conn.tabs[tab_id] = Tab("", "", True)
+            tab.last_input = self.clock()
         elif kind == "tab_closed":
-            had = conn.tabs.pop(msg.get("tab_id"), None)
-            if had is not None and had.typing:
+            if conn.tabs.pop(msg.get("tab_id"), None) is not None:
                 await self.retry_deferred(conn.profile_id)
         elif kind == "shown":
             uid = msg.get("utterance_id")
@@ -400,6 +423,7 @@ async def serve(
     *,
     soul_poll_s: float = 1.0,
     defer_max_s: float = 60.0,
+    typing_grace_s: float = TYPING_GRACE_S,
     ready: asyncio.Event | None = None,
     clock: Callable[[], datetime] = utc_now,
 ) -> None:
@@ -413,7 +437,7 @@ async def serve(
     try:
         with contextlib.suppress(FileNotFoundError):
             sock.unlink()  # stale socket from a core that died; we hold the lock, so it is not live
-        core = Core(h, defer_max_s=defer_max_s, clock=clock)
+        core = Core(h, defer_max_s=defer_max_s, clock=clock, typing_grace_s=typing_grace_s)
         old_umask = os.umask(0o177)
         try:
             server = await asyncio.start_unix_server(core.handle, path=str(sock))
@@ -423,12 +447,9 @@ async def serve(
         if ready is not None:
             ready.set()
 
-        async def expire() -> None:
-            core.expire_deferred()
-
         tasks = [
             asyncio.create_task(_every(soul_poll_s, core.check_soul)),
-            asyncio.create_task(_every(min(0.1, max(0.01, defer_max_s / 5)), expire)),
+            asyncio.create_task(_every(min(0.1, max(0.01, defer_max_s / 5)), core.tick)),
         ]
         try:
             async with server:
