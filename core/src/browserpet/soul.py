@@ -1,0 +1,156 @@
+"""Reading and validating soul.md."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import string
+from collections.abc import Mapping
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+import yaml
+
+from .paths import soul_path
+from .rules import RULES
+
+SOUL_FORMAT = 1
+
+
+@dataclass(frozen=True)
+class RuleConfig:
+    enabled: bool
+    template: str
+
+
+@dataclass(frozen=True)
+class Soul:
+    name: str
+    speech: str
+    max_per_page: int
+    max_per_hour: int
+    quiet_sites: tuple[str, ...]
+    rules: Mapping[str, RuleConfig]
+    persona: str
+    version: str
+
+
+class SoulError(ValueError):
+    """soul.md is unreadable or invalid. The message names the place and the key."""
+
+
+def _split_front_matter(text: str) -> tuple[str, str]:
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        raise SoulError("soul.md line 1: front matter must start with '---'")
+    for i in range(1, len(lines)):
+        if lines[i].rstrip("\r\n") == "---":
+            return "".join(lines[1:i]), "".join(lines[i + 1 :])
+    raise SoulError("soul.md: front matter is not closed with '---'")
+
+
+def _check_template(rule: str, template: Any) -> str:
+    if not isinstance(template, str) or not template.strip():
+        raise SoulError(f"rules.{rule}.template: must be non-empty text")
+    allowed = RULES[rule].vars
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError as e:
+        raise SoulError(f"rules.{rule}.template: {e}") from e
+    for _literal, field, spec, conversion in parsed:
+        if field is None:
+            continue
+        if not field.isidentifier():
+            raise SoulError(f"rules.{rule}.template: placeholder {{{field}}} must be a plain name")
+        if conversion is not None or spec:
+            raise SoulError(f"rules.{rule}.template: placeholder {{{field}}} must not have a conversion or format")
+        if field not in allowed:
+            raise SoulError(
+                f"rules.{rule}.template: unknown placeholder {{{field}}}; allowed: {', '.join(sorted(allowed))}"
+            )
+    return template
+
+
+def _int(data: Mapping[str, Any], key: str, minimum: int) -> int:
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SoulError(f"{key}: must be an integer")
+    if value < minimum:
+        raise SoulError(f"{key}: must be at least {minimum}")
+    return value
+
+
+def parse_soul(text: str) -> Soul:
+    front, body = _split_front_matter(text)
+    try:
+        data = yaml.safe_load(front)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" line {mark.line + 2}" if mark is not None else ""
+        raise SoulError(f"soul.md{where}: front matter is not valid YAML") from e
+    if not isinstance(data, dict):
+        raise SoulError("soul.md: front matter must be a mapping of keys")
+    if data.get("format") != SOUL_FORMAT:
+        raise SoulError(f"format: unsupported value {data.get('format')!r}; this core reads format {SOUL_FORMAT}")
+    name = data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise SoulError("name: must not be empty")
+    speech = data.get("speech", "")
+    if not isinstance(speech, str):
+        raise SoulError("speech: must be text")
+    max_per_page = _int(data, "max_per_page", 1)
+    max_per_hour = _int(data, "max_per_hour", 0)
+    quiet = data.get("quiet_sites") or []
+    if not isinstance(quiet, list) or not all(isinstance(q, str) and q.strip() for q in quiet):
+        raise SoulError("quiet_sites: must be a list of host names")
+    raw_rules = data.get("rules") or {}
+    if not isinstance(raw_rules, dict):
+        raise SoulError("rules: must be a mapping of rule names")
+    rules: dict[str, RuleConfig] = {}
+    for rule_name, cfg in raw_rules.items():
+        if rule_name not in RULES:
+            raise SoulError(f"rules.{rule_name}: unknown rule; known: {', '.join(RULES)}")
+        if not isinstance(cfg, dict):
+            raise SoulError(f"rules.{rule_name}: must be a mapping with enabled and template")
+        enabled = cfg.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise SoulError(f"rules.{rule_name}.enabled: must be true or false")
+        rules[rule_name] = RuleConfig(enabled, _check_template(rule_name, cfg.get("template")))
+    for rule_name in RULES:
+        rules.setdefault(rule_name, RuleConfig(False, ""))
+    return Soul(
+        name=name.strip(),
+        speech=speech,
+        max_per_page=max_per_page,
+        max_per_hour=max_per_hour,
+        quiet_sites=tuple(q.strip().lower().strip(".") for q in quiet),
+        rules=MappingProxyType(rules),
+        persona=body.strip(),
+        version=hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
+    )
+
+
+def load_soul(path: Path) -> Soul:
+    try:
+        text = Path(path).read_bytes().decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SoulError(f"{Path(path).name}: not UTF-8 text") from e
+    except OSError as e:
+        raise SoulError(f"{Path(path).name}: cannot read ({e.strerror})") from e
+    return parse_soul(text)
+
+
+def default_soul_text() -> str:
+    return resources.files("browserpet").joinpath("default_soul.md").read_text(encoding="utf-8")
+
+
+def ensure_soul(h: Path) -> Path:
+    p = soul_path(h)
+    if not p.exists():
+        tmp = p.with_suffix(".md.tmp")
+        tmp.write_text(default_soul_text(), encoding="utf-8")
+        os.replace(tmp, p)
+    return p
