@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="임시 고양이 그림">
+  <title>임시 그림 (placeholder cat)</title>
+  <g fill="none" stroke="#3a3a3c" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M16 26 L18 10 L28 20" fill="#f2efe9"/>
+    <path d="M48 26 L46 10 L36 20" fill="#f2efe9"/>
+    <circle cx="32" cy="34" r="18" fill="#f2efe9"/>
+    <path d="M30 37 L32 39 L34 37"/>
+    <path d="M24 42 L14 40 M24 44 L14 46 M40 42 L50 40 M40 44 L50 46" stroke-width="1.5"/>
+  </g>
+  <circle cx="25" cy="32" r="2.2" fill="#3a3a3c"/>
+  <circle cx="39" cy="32" r="2.2" fill="#3a3a3c"/>
+  <text x="32" y="62" text-anchor="middle" font-family="sans-serif" font-size="7" fill="#8e8e93">임시 그림</text>
+</svg>
