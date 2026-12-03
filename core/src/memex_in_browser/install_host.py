@@ -8,6 +8,8 @@ this Python environment instead, for development without the app.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import plistlib
@@ -78,6 +80,18 @@ def _write(path: Path, text: str, mode: int) -> None:
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
+
+
+@contextlib.contextmanager
+def _holding(h: Path):
+    """Hold the data folder itself (an flock on the folder) while install or uninstall changes its files, so
+    a second run waits instead of setting aside, or putting back over, the files the first one writes."""
+    fd = os.open(h, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
 
 
 class RestoreError(OSError):
@@ -171,51 +185,52 @@ def install_host(
             raise ValueError(f"unknown browser {b!r}; known: {', '.join(BROWSER_DIRS)}")
     h = Path(h).absolute()
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
-    wrapper = _wrapper(h)
-    wrapper.parent.mkdir(mode=0o700, exist_ok=True)
-    if launch is None:
-        launch = app_launch(h)
-    manifest = {
-        "name": HOST_NAME,
-        "description": "Memex in Browser relay to the core on this Mac",
-        "path": str(wrapper),
-        "type": "stdio",
-        "allowed_origins": [f"chrome-extension://{extension_id}/"],
-    }
-    undo = _Undo()
-    written: list[Path] = []
-    failed: OSError | None = None
-    try:
-        undo.write(
-            wrapper,
-            "#!/bin/sh\n"
-            f"export MIB_HOME={shlex.quote(str(h))}\n"
-            f'exec {shlex.quote(str(Path(python).absolute()))} -I -m memex_in_browser.relay "$@"\n',
-            0o755,
-        )
+    with _holding(h):  # one install or uninstall of a data folder at a time
+        wrapper = _wrapper(h)
+        wrapper.parent.mkdir(mode=0o700, exist_ok=True)
+        if launch is None:
+            launch = app_launch(h)
+        manifest = {
+            "name": HOST_NAME,
+            "description": "Memex in Browser relay to the core on this Mac",
+            "path": str(wrapper),
+            "type": "stdio",
+            "allowed_origins": [f"chrome-extension://{extension_id}/"],
+        }
+        undo = _Undo()
+        written: list[Path] = []
+        failed: OSError | None = None
         try:
-            for d in _manifest_dirs(browsers, extra_dirs):
-                d.mkdir(parents=True, exist_ok=True)
-                target = d / f"{HOST_NAME}.json"
-                undo.write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
-                written.append(target)
-        except OSError as e:
-            if not written or undo.stuck:
-                raise  # nothing written, or a file not back yet: the whole install is put back as it was
-            failed = e  # the manifests already written are kept and recorded below
-        # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
-        manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
-        undo.write(h / "relay.json",
-                   json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
-    except BaseException as e:
-        problems = undo.restore()
-        if problems:
-            raise RestoreError(f"{e}; " + "; ".join(problems)) from e
-        raise
-    undo.commit()
-    if failed is not None:
-        raise failed
-    return written
+            undo.write(
+                wrapper,
+                "#!/bin/sh\n"
+                f"export MIB_HOME={shlex.quote(str(h))}\n"
+                f'exec {shlex.quote(str(Path(python).absolute()))} -I -m memex_in_browser.relay "$@"\n',
+                0o755,
+            )
+            try:
+                for d in _manifest_dirs(browsers, extra_dirs):
+                    d.mkdir(parents=True, exist_ok=True)
+                    target = d / f"{HOST_NAME}.json"
+                    undo.write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
+                    written.append(target)
+            except OSError as e:
+                if not written or undo.stuck:
+                    raise  # nothing written, or a file not back yet: the whole install is put back as it was
+                failed = e  # the manifests already written are kept and recorded below
+            # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
+            manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
+            undo.write(h / "relay.json",
+                       json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
+        except BaseException as e:
+            problems = undo.restore()
+            if problems:
+                raise RestoreError(f"{e}; " + "; ".join(problems)) from e
+            raise
+        undo.commit()
+        if failed is not None:
+            raise failed
+        return written
 
 
 def _recorded_manifests(h: Path) -> list[str]:
@@ -249,34 +264,36 @@ def uninstall_host(
     passed to on_kept."""
     h = Path(h).absolute()
     wrapper = _wrapper(h)
-    removed = []
-    for d in _manifest_dirs(browsers, extra_dirs):
-        target = d / f"{HOST_NAME}.json"
-        if not target.exists():
-            continue
-        if not _uses_wrapper(target, wrapper):
-            if on_kept is not None:
-                on_kept(target)
-            continue
-        target.unlink()
-        removed.append(target)
-    # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
-    # (an older relay.json has no record).
-    known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]
-    left = sorted({str(m) for m in [*map(Path, _recorded_manifests(h)), *known] if _uses_wrapper(m, wrapper)})
-    if left:
-        try:
-            data = json.loads((h / "relay.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        launch = data.get("launch", []) if isinstance(data, dict) else []
-        _write(h / "relay.json", json.dumps({"launch": launch, "manifests": left}, ensure_ascii=False) + "\n", 0o600)
+    with _holding(h) if h.is_dir() else contextlib.nullcontext():
+        removed = []
+        for d in _manifest_dirs(browsers, extra_dirs):
+            target = d / f"{HOST_NAME}.json"
+            if not target.exists():
+                continue
+            if not _uses_wrapper(target, wrapper):
+                if on_kept is not None:
+                    on_kept(target)
+                continue
+            target.unlink()
+            removed.append(target)
+        # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
+        # (an older relay.json has no record).
+        known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]
+        left = sorted({str(m) for m in [*map(Path, _recorded_manifests(h)), *known] if _uses_wrapper(m, wrapper)})
+        if left:
+            try:
+                data = json.loads((h / "relay.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            launch = data.get("launch", []) if isinstance(data, dict) else []
+            _write(h / "relay.json",
+                   json.dumps({"launch": launch, "manifests": left}, ensure_ascii=False) + "\n", 0o600)
+            return removed
+        for p in (wrapper, h / "relay.json"):
+            if p.exists():
+                p.unlink()
+                removed.append(p)
         return removed
-    for p in (wrapper, h / "relay.json"):
-        if p.exists():
-            p.unlink()
-            removed.append(p)
-    return removed
 
 
 def main(argv: list[str] | None = None) -> int:

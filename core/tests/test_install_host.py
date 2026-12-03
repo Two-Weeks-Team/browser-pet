@@ -1,7 +1,9 @@
+import fcntl
 import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -386,3 +388,33 @@ def test_install_leaves_a_file_that_happens_to_have_the_scratch_name_alone(tmp_p
     install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a], launch=[])
     assert {p: p.read_text() for p in owner} == owner
     assert json.loads((h / "relay.json").read_text())["launch"] == []
+
+
+@pytest.mark.parametrize("action", ["install", "uninstall"])
+def test_an_install_or_uninstall_waits_while_another_holds_the_data_folder(tmp_path, action):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    if action == "uninstall":
+        install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a], launch=[])
+    else:
+        h.mkdir()
+    run = {
+        "install": lambda: install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(),
+                                        extra_dirs=[a], launch=[]),
+        "uninstall": lambda: uninstall_host(h=h, browsers=(), extra_dirs=[a]),
+    }[action]
+    before = {p: p.read_bytes() for p in a.glob("*")} if a.exists() else {}
+    held = os.open(h, os.O_RDONLY)  # another install of the same data folder, part way through
+    fcntl.flock(held, fcntl.LOCK_EX)
+    done = threading.Thread(target=run)
+    try:
+        done.start()
+        done.join(0.5)
+        assert done.is_alive(), f"{action} ran while another install held the data folder"
+        assert ({p: p.read_bytes() for p in a.glob("*")} if a.exists() else {}) == before
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        os.close(held)
+        done.join(5)
+    assert not done.is_alive()
+    manifest = a / f"{HOST_NAME}.json"
+    assert manifest.exists() == (action == "install")
