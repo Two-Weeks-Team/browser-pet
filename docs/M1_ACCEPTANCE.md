@@ -16,7 +16,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 223 passed |
+| `.venv/bin/pytest core/tests -q` | 227 passed |
 | `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
@@ -173,6 +173,18 @@ Six Minor comments. Five changed code and are each in their own commit, with a t
 | When putting a file back right after its failed write did not work, `RestoreError` named a `.orig` path even after the final restore put the file back | The file stays in the undo list and the whole install is put back; `RestoreError` only for a file the final restore cannot put back, otherwise the write error | `test_a_put_back_that_works_on_the_second_try_reports_the_write_error` |
 | `test_a_late_trailing_report_never_moves_the_last_input_back` slept 150 ms against a 0.3 s grace, so a busy machine could fail a correct core | The test gives the core its own clock, waits for a reply on the same connection, then moves the clock 150 ms | the same test; with the never-move-back check removed it fails (`bubble`) |
 | `every_candidate_a_dot` wrote `max_per_hour: 0` and checked the reload before `try`, so a slow reload left the file at 0 | The write and the check are inside `try`; `finally` always puts `soul.md` back | a reproduction with a core that never reloads: file left at 0 → put back to 3 |
+
+### CodeRabbit on `3f16715`
+
+Five Minor comments (three inline, one outside the diff, one marked unverified). Four changed code or tests, each in its own commit with a test that failed first; one is answered without a change.
+
+| Comment | Fix | Tests |
+|---|---|---|
+| uninstall took a manifest it could not read (a permission error) as not using the wrapper, and deleted the shared wrapper and `relay.json` | A manifest that is there but cannot be read counts as still using the wrapper: it is kept, recorded, and reported (`on_unreadable`; the CLI prints it and exits 1) | `test_a_manifest_that_cannot_be_read_keeps_the_shared_relay`, `test_the_cli_says_which_manifest_it_could_not_read` |
+| uninstall rewrote a `relay.json` it could not read with an empty `launch` | A `relay.json` that cannot be read or parsed is left as it is, with the wrapper (which manifests use it is then unknown), and reported. Before the fix it was in fact deleted along with the wrapper when its record was lost | `test_an_uninstall_leaves_a_relay_json_it_cannot_read_as_it_was` (unreadable, not JSON) |
+| The lock test did not see an error raised in its thread | The thread's error is kept and checked | the same test; fails with the install's commit made to fail |
+| The lock test could pass because the thread had not started yet (unverified) | The test waits until the run calls `flock` before it times the wait | the same test; fails with the lock call removed |
+| The wrapper path is empty between moving the original aside and writing the new one; a hard-link backup and `os.replace` would close that gap | No change: the gap is a few system calls during an install the user runs, the extension reconnects when a start fails, the dispatch for B1 asked for the originals to be renamed aside, and hard links are not available on every file system | — |
 
 ## Owner checks in a real Chrome
 
