@@ -162,6 +162,23 @@ def test_typing_defers(env):
     page.close()
 
 
+def test_typing_counts_two_seconds_from_the_last_key(env):
+    """The last key of a burst counts even when it falls inside the reporter's 500 ms gap."""
+    fill_hourly_cap(env, "D", "last-key")
+    page = env.open("D", "last-key")
+    page.click("#note")
+    page.keyboard.type("a")
+    time.sleep(0.43)
+    page.keyboard.type("b")
+    last_key = time.monotonic()
+    time.sleep(1.7)
+    d = inject(env, rule="revisit", profile="D", page=env.page_url("last-key"), evidence_ids=["last-key"],
+               facts=revisit_facts())
+    assert time.monotonic() - last_key < 2.0
+    assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    page.close()
+
+
 def test_typing_lapses_when_the_tab_leaves_the_page(env):
     """Typing, then leaving for a page the extension does not run on, must not hold speech in other tabs."""
     fill_hourly_cap(env, "D", "leave")  # not deferred → a dot, whatever ran before
