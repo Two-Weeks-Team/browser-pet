@@ -1,0 +1,173 @@
+"""M1 exit criteria, end to end. Test names carry the criterion number from docs/ROADMAP.md."""
+
+from __future__ import annotations
+
+import json
+import signal
+import time
+
+from browserpet.paths import socket_path, soul_path
+from browserpet.soul import default_soul_text
+
+from conftest import (
+    ARTIFACTS,
+    connected,
+    inject,
+    revisit_facts,
+    rows,
+    shown_at,
+    start_core,
+    status,
+    wait,
+)
+
+NEW_TEMPLATE = "{when} '{profile_name}'에서 {minutes}분 봤던 페이지예요."
+MARKUP = '<img src=x onerror="window.__pwned=1">'
+
+
+def test_c1_three_profiles_connect(env):
+    ids = set(env.profile_ids.values())
+    assert len(ids) == 3
+    assert wait(lambda: connected(env) == ids, 20), status(env)
+    st = status(env)
+    assert len({p["profile_id"] for p in st["profiles"]}) == 3
+
+
+def test_c3_no_evidence_no_bubble(env):
+    for i in range(20):
+        d = inject(env, rule="revisit", profile="A", page=env.page_url(f"noev-{i}"), evidence_ids=[], facts={})
+        assert (d["outcome"], d["reason"]) == ("drop", "no_evidence")
+    assert rows(env, "SELECT count(*) FROM utterance_log WHERE shown_at IS NOT NULL")[0][0] == 0
+    assert rows(env, "SELECT count(*) FROM utterance_log WHERE outcome IN ('bubble','dot')")[0][0] == 0
+    assert rows(env, "SELECT count(*) FROM utterance_log WHERE reason = 'no_evidence'")[0][0] == 20
+
+
+def test_c3_evidence_bubble_shown(env):
+    page = env.open("A", "c3")
+    t0 = time.monotonic()
+    d = inject(env, rule="revisit", profile="A", page=env.page_url("c3"), evidence_ids=["visit-c3"],
+               facts=revisit_facts())
+    assert d["outcome"] == "bubble"
+    assert wait(lambda: shown_at(env, d["utterance_id"]), 3), "bubble was not shown within 3 s"
+    elapsed = time.monotonic() - t0
+    page.screenshot(path=str(ARTIFACTS / "c3.png"))
+    (ARTIFACTS / "c3.json").write_text(json.dumps({"utterance_id": d["utterance_id"], "seconds_to_shown": elapsed}))
+    page.close()
+
+
+def test_c4_hourly_cap_dot(env):
+    pages = [env.open("B", f"c4-{i}") for i in range(5)]
+    decisions = []
+    for i in range(5):
+        decisions.append(inject(env, rule="revisit", profile="B", page=env.page_url(f"c4-{i}"),
+                                evidence_ids=[f"visit-c4-{i}"], facts=revisit_facts()))
+    assert [d["outcome"] for d in decisions] == ["bubble"] * 3 + ["dot"] * 2
+    time.sleep(1.0)
+    pages[3].screenshot(path=str(ARTIFACTS / "c4.png"))
+    # A dot is not shown text until the pet is pressed; pressing it opens the same text as a bubble.
+    dot_id = decisions[3]["utterance_id"]
+    assert shown_at(env, dot_id) is None
+    vp = pages[3].viewport_size
+    pages[3].bring_to_front()
+    pages[3].mouse.click(vp["width"] - 16 - 32, vp["height"] - 16 - 32)
+    assert wait(lambda: shown_at(env, dot_id), 3), "pressing the dot did not open the bubble"
+    pages[3].screenshot(path=str(ARTIFACTS / "c4-opened.png"))
+    sw = env.contexts["B"].service_workers[0]
+    method = wait(lambda: sw.evaluate(
+        "chrome.storage.local.get(['panel_open_method','panel_open_error']).then(r => r.panel_open_method ? r : null)"), 5)
+    (ARTIFACTS / "panel_open.json").write_text(json.dumps(method, ensure_ascii=False))
+    assert method and method["panel_open_method"] in ("sidePanel.open", "action_click")
+    for p in pages:
+        p.close()
+
+
+def test_c2_soul_reload_5s(env):
+    page = env.open("C", "c2")
+    v0 = status(env)["soul_version"]
+    text = (default_soul_text()
+            .replace("이 페이지는 {when} '{profile_name}' 프로필에서 {minutes}분 읽었어요.", NEW_TEMPLATE)
+            .replace("name: 보리", "name: 콩"))
+    t0 = time.monotonic()
+    soul_path(env.h).write_text(text, encoding="utf-8")
+    assert wait(lambda: status(env)["soul_version"] != v0, 5, 0.05), "soul.md was not reloaded within 5 s"
+    elapsed = time.monotonic() - t0
+    st = status(env)
+    assert st["soul_name"] == "콩" and st["soul_error"] is None
+    d = inject(env, rule="revisit", profile="C", page=env.page_url("c2"), evidence_ids=["visit-c2"],
+               facts=revisit_facts())
+    assert d["outcome"] == "bubble"
+    text_row = rows(env, "SELECT text FROM utterance_log WHERE id = ?", (d["utterance_id"],))[0][0]
+    assert text_row == "오늘 '업무'에서 12분 봤던 페이지예요."
+    assert wait(lambda: shown_at(env, d["utterance_id"]), 3)
+    page.screenshot(path=str(ARTIFACTS / "c2.png"))
+    (ARTIFACTS / "c2.json").write_text(json.dumps({"seconds_to_reload": elapsed}))
+    soul_path(env.h).write_text(default_soul_text(), encoding="utf-8")
+    assert wait(lambda: status(env)["soul_name"] == "보리", 5, 0.05)
+    page.close()
+
+
+def test_c5_log_rows_have_rule_and_evidence(env):
+    spoken = rows(env, "SELECT rule, evidence_ids FROM utterance_log WHERE outcome IN ('bubble','dot')")
+    assert len(spoken) >= 5
+    for rule, ev in spoken:
+        assert rule and json.loads(ev), (rule, ev)
+    for (rule,) in rows(env, "SELECT rule FROM utterance_log"):
+        assert rule
+
+
+def test_typing_defers(env):
+    page = env.open("A", "typing")
+    page.click("#note")
+    page.keyboard.type("hello", delay=50)
+    time.sleep(0.5)
+    d = inject(env, rule="revisit", profile="A", page=env.page_url("typing"), evidence_ids=["visit-typing"],
+               facts=revisit_facts())
+    assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    for _ in range(4):  # keep typing for a while; nothing may be shown meanwhile
+        page.keyboard.type("x", delay=50)
+        time.sleep(0.4)
+    assert rows(env, "SELECT count(*) FROM utterance_log WHERE evidence_ids = '[\"visit-typing\"]' "
+                     "AND shown_at IS NOT NULL")[0][0] == 0
+    # Stop typing: after the 2 s idle window the core re-decides and the bubble appears.
+    shown = wait(lambda: rows(env, "SELECT shown_at FROM utterance_log WHERE evidence_ids = '[\"visit-typing\"]' "
+                                   "AND outcome = 'bubble' AND shown_at IS NOT NULL"), 6)
+    assert shown
+    page.close()
+
+
+def test_markup_in_title_not_executed(env):
+    page = env.open("C", "markup")
+    d = inject(env, rule="revisit", profile="C", page=env.page_url("markup"), evidence_ids=["visit-markup"],
+               facts=revisit_facts(title=MARKUP, profile_name="<b>업무</b>"))
+    assert d["outcome"] == "bubble"
+    assert wait(lambda: shown_at(env, d["utterance_id"]), 3)
+    time.sleep(0.5)
+    assert page.evaluate("window.__pwned") is None
+    # The page cannot reach into the closed shadow root, and no <img> was injected anywhere.
+    assert page.evaluate("document.querySelectorAll('img[src=x]').length") == 0
+    assert page.evaluate("document.querySelector('browser-pet-root') !== null")
+    assert page.evaluate("document.querySelector('browser-pet-root').shadowRoot") is None
+    page.screenshot(path=str(ARTIFACTS / "markup.png"))
+    sw = env.contexts["C"].service_workers[0]
+    assert sw.evaluate("typeof self.__pwned") == "undefined"
+    page.close()
+
+
+def test_core_restart_reconnects(env):
+    ids = set(env.profile_ids.values())
+    assert wait(lambda: connected(env) == ids, 20)
+    env.core.send_signal(signal.SIGKILL)  # a crash: the socket file stays behind
+    env.core.wait(5)
+    assert socket_path(env.h).exists()
+    time.sleep(1.0)
+    t0 = time.monotonic()
+    env.core = start_core(env.h, env.core_log)
+    assert wait(lambda: connected(env) == ids, 35), status(env)
+    (ARTIFACTS / "restart.json").write_text(json.dumps({"seconds_to_reconnect": time.monotonic() - t0}))
+    # After reconnecting, speech reaches an open tab again.
+    page = env.open("B", "after-restart")
+    time.sleep(1.0)
+    d = inject(env, rule="wiki_updated", profile="B", page=env.page_url("after-restart"),
+               evidence_ids=["topic-1"], facts={"topic": "시험 주제", "topic_id": "topic-1"})
+    assert d["outcome"] == "dot"  # B already used its three bubbles this hour in test_c4
+    page.close()

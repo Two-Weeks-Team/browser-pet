@@ -1,0 +1,201 @@
+"""End-to-end setup: one core, three Chromium profiles with the unpacked extension, a local test page.
+
+Nothing here touches a real Chrome profile: every profile is a fresh user-data-dir under /tmp.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import BrowserContext, Page, sync_playwright
+
+from browserpet.cli import CoreUnavailable, request
+from browserpet.extid import extension_id
+from browserpet.install_host import install_host, uninstall_host
+from browserpet.paths import db_path, socket_path
+
+ROOT = Path(__file__).resolve().parents[1]
+EXT = ROOT / "extension"
+ARTIFACTS = ROOT / "e2e" / "artifacts"
+FIXTURE_PAGE = (ROOT / "e2e" / "fixtures" / "page.html").read_bytes()
+PROFILES = ("A", "B", "C")
+# Where to install the native messaging manifest: "user-data" (default: only
+# <user-data-dir>/NativeMessagingHosts), "browser" (only the per-browser folders in ~/Library) or "both".
+# Measured on macOS 27.2 with Playwright's Chrome for Testing: with --user-data-dir the browser reads only
+# <user-data-dir>/NativeMessagingHosts; "browser" alone does not connect. See docs/M1_ACCEPTANCE.md.
+NM_MODE = os.environ.get("BP_E2E_NM", "user-data")
+HEADLESS = os.environ.get("BP_E2E_HEADED") != "1"
+
+
+def wait(pred, timeout: float, interval: float = 0.1):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = pred()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            return value
+        time.sleep(interval)
+
+
+class _PageHandler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802 - http.server API
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(FIXTURE_PAGE)))
+        self.end_headers()
+        self.wfile.write(FIXTURE_PAGE)
+
+    def log_message(self, *args):
+        pass
+
+
+@dataclass
+class Env:
+    h: Path
+    ext_id: str
+    base_url: str
+    contexts: dict[str, BrowserContext] = field(default_factory=dict)
+    profile_ids: dict[str, str] = field(default_factory=dict)
+    user_data: dict[str, Path] = field(default_factory=dict)
+    core: subprocess.Popen | None = None
+    core_log: Path | None = None
+    nm_paths: list[Path] = field(default_factory=list)
+
+    def page_url(self, name) -> str:
+        return f"{self.base_url}/p/{name}"
+
+    def open(self, profile: str, name: str) -> Page:
+        page = self.contexts[profile].new_page()
+        page.goto(self.page_url(name))
+        # The content script reports the tab to the core; give it a moment to arrive.
+        wait(lambda: page.evaluate("document.readyState") == "complete", 5)
+        time.sleep(0.8)
+        return page
+
+
+def start_core(h: Path, log: Path) -> subprocess.Popen:
+    env = dict(os.environ, BROWSERPET_HOME=str(h))
+    out = open(log, "ab")
+    p = subprocess.Popen([sys.executable, "-m", "browserpet.cli", "run"], env=env, stdout=out, stderr=out)
+
+    def up():
+        try:
+            return request(h, {"type": "status"}, "status", timeout=1)
+        except (CoreUnavailable, OSError):
+            return None
+
+    assert wait(up, 10), "core did not start"
+    return p
+
+
+def status(env: Env) -> dict:
+    return request(env.h, {"type": "status"}, "status")
+
+
+def connected(env: Env) -> set[str]:
+    try:
+        return {p["profile_id"] for p in status(env)["profiles"] if p["connected"]}
+    except (CoreUnavailable, OSError):
+        return set()
+
+
+def inject(env: Env, *, rule: str, profile: str, page: str, evidence_ids, facts) -> dict:
+    cand = {"rule": rule, "profile_id": env.profile_ids[profile], "page_url": page,
+            "evidence_ids": list(evidence_ids), "facts": facts}
+    return request(env.h, {"type": "inject", "candidate": cand}, "decision")
+
+
+def revisit_facts(title="테스트 페이지", profile_name="업무"):
+    return {"last_visit_at": datetime.now(timezone.utc).isoformat(), "profile_name": profile_name,
+            "dwell_seconds": 720, "title": title}
+
+
+def db(env: Env) -> sqlite3.Connection:
+    # Read-only look at the speech log for assertions; the core stays the only writer.
+    return sqlite3.connect(f"file:{db_path(env.h)}?mode=ro", uri=True)
+
+
+def rows(env: Env, sql: str, args=()):
+    con = db(env)
+    try:
+        return con.execute(sql, args).fetchall()
+    finally:
+        con.close()
+
+
+def shown_at(env: Env, utterance_id: int):
+    r = rows(env, "SELECT shown_at FROM utterance_log WHERE id = ?", (utterance_id,))
+    return r[0][0] if r else None
+
+
+@pytest.fixture(scope="session")
+def env():
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    for stale in ("relay.log", "nm_paths.json"):
+        (ARTIFACTS / stale).unlink(missing_ok=True)
+    h = Path(tempfile.mkdtemp(prefix="bp-e2e-", dir="/tmp"))
+    ext_id = extension_id(json.loads((EXT / "manifest.json").read_text())["key"])
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _PageHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    e = Env(h=h, ext_id=ext_id, base_url=f"http://127.0.0.1:{server.server_address[1]}")
+    e.core_log = ARTIFACTS / "core.log"
+    e.core_log.write_bytes(b"")
+    e.core = start_core(h, e.core_log)
+
+    for name in PROFILES:
+        e.user_data[name] = h / f"profile-{name}"
+        e.user_data[name].mkdir()
+    browsers = ("chromium", "chrome-for-testing") if NM_MODE in ("both", "browser") else ()
+    extra = [e.user_data[n] / "NativeMessagingHosts" for n in PROFILES] if NM_MODE in ("both", "user-data") else []
+    e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
+                              extra_dirs=extra, launch=())
+
+    pw = sync_playwright().start()
+    try:
+        for name in PROFILES:
+            ctx = pw.chromium.launch_persistent_context(
+                str(e.user_data[name]),
+                channel="chromium",
+                headless=HEADLESS,
+                args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"],
+            )
+            e.contexts[name] = ctx
+            sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker", timeout=15000)
+            assert sw.evaluate("chrome.runtime.id") == ext_id, "extension id is not fixed by the manifest key"
+            pid = wait(lambda: sw.evaluate("chrome.storage.local.get('profile_id').then(r => r.profile_id || null)"), 10)
+            assert pid
+            e.profile_ids[name] = pid
+        yield e
+    finally:
+        for ctx in e.contexts.values():
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        pw.stop()
+        server.shutdown()
+        if e.core and e.core.poll() is None:
+            e.core.send_signal(signal.SIGTERM)
+            e.core.wait(10)
+        relay_log = h / "logs" / "relay.log"
+        if relay_log.exists():
+            shutil.copy(relay_log, ARTIFACTS / "relay.log")
+        (ARTIFACTS / "nm_paths.json").write_text(json.dumps({"mode": NM_MODE, "paths": [str(p) for p in e.nm_paths]},
+                                                            indent=2))
+        uninstall_host(h=h, browsers=browsers, extra_dirs=extra)
+        shutil.rmtree(h, ignore_errors=True)
