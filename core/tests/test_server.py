@@ -570,3 +570,25 @@ async def test_input_from_unknown_tab_counts(core_grace):
     await settle()
     assert (await inject(core_grace, revisit()))["reason"] == "typing"
     await a.close()
+
+
+# --- CodeRabbit review ------------------------------------------------------------------------------
+
+
+async def test_retry_after_the_deadline_drops_as_stale(tmp_home):
+    from datetime import timedelta
+
+    from memex_in_browser.arbiter import Candidate
+    from memex_in_browser.server import Core
+
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    core = Core(tmp_home, defer_max_s=60, clock=lambda: now)
+    c = Candidate(rule="revisit", profile_id="p0", page_url="https://a.example/x", evidence_ids=("e1",),
+                  facts=revisit()["facts"])
+    d, uid = await core.process(c, deadline=now - timedelta(seconds=1))
+    assert (d.outcome, d.reason) == ("drop", "stale") and uid is not None
+    rows = core.store.recent_log("p0", 10)
+    assert [(r.outcome, r.reason) for r in rows] == [("drop", "stale")]
+    # Before the deadline a retry is decided as usual.
+    d, _ = await core.process(c, deadline=now + timedelta(seconds=1))
+    assert d.outcome == "bubble"

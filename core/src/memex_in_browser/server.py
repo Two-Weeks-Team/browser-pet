@@ -219,6 +219,10 @@ class Core:
 
     async def process(self, c: Candidate, *, deadline: datetime | None = None) -> tuple[Decision, int | None]:
         now = self.clock()
+        if deadline is not None and deadline <= now:
+            # A retry after the deadline (a tab closed before the next tick expired it) is stale.
+            d = Decision(Outcome.DROP, "stale")
+            return d, self._log(c, d)
         d = decide(c, now=now, typing=self._profile_typing(c.profile_id), soul=self.soul, history=self.store)
         if d.outcome is Outcome.DEFER and deadline is not None:
             # Still typing elsewhere in this profile: keep waiting under the original deadline.
