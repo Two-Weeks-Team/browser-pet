@@ -92,11 +92,14 @@ class Env:
         return page
 
 
-def start_core(h: Path, log: Path) -> subprocess.Popen:
+def spawn_core(h: Path, log: Path) -> subprocess.Popen:
     env = dict(os.environ, MIB_HOME=str(h))
-    out = open(log, "ab")
-    p = subprocess.Popen([sys.executable, "-m", "memex_in_browser.cli", "run"], env=env, stdout=out, stderr=out)
+    with open(log, "ab") as out:
+        return subprocess.Popen([sys.executable, "-m", "memex_in_browser.cli", "run"], env=env, stdout=out,
+                                stderr=out)
 
+
+def wait_core_ready(h: Path) -> None:
     def up():
         try:
             return request(h, {"type": "status"}, "status", timeout=1)
@@ -104,6 +107,16 @@ def start_core(h: Path, log: Path) -> subprocess.Popen:
             return None
 
     assert wait(up, 10), "core did not start"
+
+
+def start_core(h: Path, log: Path) -> subprocess.Popen:
+    """Start a core and wait until it answers; a core that never answers is stopped, not left behind."""
+    p = spawn_core(h, log)
+    try:
+        wait_core_ready(h)
+    except BaseException:
+        _stop_process(p)
+        raise
     return p
 
 
@@ -204,10 +217,19 @@ def _refuse_existing_manifests(browsers) -> None:
                     f"{', '.join(found)}. Remove it first or use the default user-data mode.", returncode=2)
 
 
+def _stop_process(p: subprocess.Popen) -> None:
+    if p.poll() is None:
+        p.send_signal(signal.SIGTERM)
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait(5)
+
+
 def _stop_core(e: Env) -> None:
-    if e.core and e.core.poll() is None:
-        e.core.send_signal(signal.SIGTERM)
-        e.core.wait(10)
+    if e.core:
+        _stop_process(e.core)
 
 
 def _close_quietly(ctx: BrowserContext) -> None:
@@ -243,8 +265,10 @@ def env():
         e = Env(h=h, ext_id=ext_id, base_url=f"http://127.0.0.1:{server.server_address[1]}")
         e.core_log = ARTIFACTS / "core.log"
         e.core_log.write_bytes(b"")
-        e.core = start_core(h, e.core_log)
+        # The cleanup is registered before waiting, so a core that never gets ready is stopped too.
+        e.core = spawn_core(h, e.core_log)
         cleanup.callback(_stop_core, e)
+        wait_core_ready(h)
 
         for name in PROFILES:
             e.user_data[name] = h / f"profile-{name}"
