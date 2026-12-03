@@ -1,6 +1,14 @@
 import AppKit
 import Foundation
 
+enum CoreProcessError: LocalizedError {
+    case previousCoreStillRunning
+
+    var errorDescription: String? {
+        "이전 코어가 아직 끝나지 않았어요."
+    }
+}
+
 /// Starts and stops the Python core (`python -m memex_in_browser.cli run`).
 final class CoreProcess: @unchecked Sendable {
     static let alreadyRunningExitCode: Int32 = 3
@@ -10,7 +18,8 @@ final class CoreProcess: @unchecked Sendable {
     private let python: URL
     private let home: URL
     private var process: Process?
-    private var stopping = false  // while the old core is being stopped, nothing starts a new one
+    private var stopDone: DispatchGroup?  // set while a stop is under way; start() and a second stop wait on it
+    private var dying: Process?  // an old core still alive after stop's last wait (SIGKILL normally ends it)
     private let lock = NSLock()
     private(set) var lastExitCode: Int32?
     private var terminationObserver: NSObjectProtocol?
@@ -31,10 +40,20 @@ final class CoreProcess: @unchecked Sendable {
         exitCode != 0 && exitCode != alreadyRunningExitCode
     }
 
+    /// Starts the core unless it runs. A stop under way finishes first, so an old core and a new one
+    /// never run at the same time.
     func start() throws {
         lock.lock()
         defer { lock.unlock() }
-        if stopping { return }
+        while let g = stopDone {
+            lock.unlock()
+            g.wait()
+            lock.lock()
+        }
+        if let d = dying {
+            if d.isRunning { throw CoreProcessError.previousCoreStillRunning }
+            dying = nil
+        }
         if let p = process, p.isRunning { return }
         let p = Process()
         p.executableURL = python
@@ -57,7 +76,7 @@ final class CoreProcess: @unchecked Sendable {
     var isRunning: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return stopping || (process?.isRunning ?? false)
+        return stopDone != nil || (dying?.isRunning ?? false) || (process?.isRunning ?? false)
     }
 
     var pid: Int32? {
@@ -76,24 +95,39 @@ final class CoreProcess: @unchecked Sendable {
 
     /// SIGTERM, then SIGKILL if the core has not exited after `timeout` seconds (a hung core, or one
     /// stopped with SIGSTOP, never handles SIGTERM). Returns once the process is gone or after a final
-    /// 2 s wait; it never blocks without a limit.
+    /// 2 s wait; it never blocks without a limit. A stop called while another is under way waits for
+    /// that one, so it too returns only when the old core is gone.
     func stop(timeout: TimeInterval = 3) {
         lock.lock()
-        let p = process
-        process = nil
-        stopping = p != nil
-        lock.unlock()
-        defer {
-            lock.lock()
-            stopping = false
+        if let g = stopDone {
             lock.unlock()
+            g.wait()
+            return
         }
-        guard let p, p.isRunning else { return }
-        p.terminate()  // SIGTERM: the core removes its socket and exits 0
-        if !Self.waitForExit(p, timeout: timeout) {
-            kill(p.processIdentifier, SIGKILL)
-            _ = Self.waitForExit(p, timeout: 2)
+        let target = process ?? dying
+        process = nil
+        dying = nil
+        guard let p = target else {
+            lock.unlock()
+            return
         }
+        let done = DispatchGroup()
+        done.enter()
+        stopDone = done
+        lock.unlock()
+        var outlived = false
+        if p.isRunning {
+            p.terminate()  // SIGTERM: the core removes its socket and exits 0
+            if !Self.waitForExit(p, timeout: timeout) {
+                kill(p.processIdentifier, SIGKILL)
+                outlived = !Self.waitForExit(p, timeout: 2)
+            }
+        }
+        lock.lock()
+        stopDone = nil
+        if outlived { dying = p }  // still counts as running; start() refuses until it is gone
+        lock.unlock()
+        done.leave()
     }
 
     /// Stop the old core off the calling thread, then start a new one once the old one is gone.

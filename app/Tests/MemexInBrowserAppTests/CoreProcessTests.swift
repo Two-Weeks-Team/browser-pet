@@ -82,4 +82,48 @@ final class CoreProcessTests: XCTestCase {
         XCTAssertTrue(core.isRunning)
         core.stop()
     }
+
+    /// Start a stubborn core and begin stopping it on another thread; returns once that stop is under way.
+    private func stopInBackground(_ core: CoreProcess, timeout: TimeInterval) async throws -> Task<Void, Never> {
+        let task = Task.detached { core.stop(timeout: timeout) }
+        let deadline = Date().addingTimeInterval(5)
+        while core.pid != nil {  // the first stop has taken the process
+            if Date() >= deadline { throw CocoaError(.executableLoad) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return task
+    }
+
+    /// A second stop while the first is still waiting for the old core returns only once it is gone,
+    /// and the core counts as running until then.
+    func testOverlappingStopsWaitForTheFirst() async throws {
+        let script = try stubbornPython()
+        let core = CoreProcess(python: script, home: dir)
+        try core.start()
+        let old = try XCTUnwrap(core.pid)
+        try waitUntilStubborn(script)
+        let first = try await stopInBackground(core, timeout: 1.0)
+        XCTAssertTrue(core.isRunning)  // the old core is still alive
+        core.stop(timeout: 0.1)
+        XCTAssertNotEqual(kill(old, 0), 0, "the second stop returned while the old core was alive")
+        XCTAssertFalse(core.isRunning)
+        await first.value
+    }
+
+    /// start() during a stop waits for the old core to exit before it starts a new one.
+    func testStartDuringAStopWaitsForTheOldCore() async throws {
+        let script = try stubbornPython()
+        let core = CoreProcess(python: script, home: dir)
+        try core.start()
+        let old = try XCTUnwrap(core.pid)
+        try waitUntilStubborn(script)
+        let first = try await stopInBackground(core, timeout: 0.6)
+        try core.start()
+        XCTAssertNotEqual(kill(old, 0), 0, "a new core started while the old one was alive")
+        let new = try XCTUnwrap(core.pid)
+        XCTAssertNotEqual(new, old)
+        await first.value
+        XCTAssertTrue(core.isRunning)  // the first stop finished with the old core, not the new one
+        core.stop()
+    }
 }
