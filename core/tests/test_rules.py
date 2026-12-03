@@ -100,3 +100,13 @@ def test_day_difference_uses_local_calendar(monkeypatch):
     now = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)
     f = {"last_visit_at": "2026-11-28T10:00:00+00:00", "profile_name": "a", "dwell_seconds": 60, "title": "t"}
     assert template_vars("revisit", f, now)["when"] == "6일 전"
+
+
+@pytest.mark.parametrize("url,key", [
+    ("http://[::1]:9876/a?utm_source=test#x", "http://[::1]:9876/a"),
+    ("http://[2001:DB8::1]/", "http://[2001:db8::1]/"),
+    ("https://[2001:db8::1]:443/p/", "https://[2001:db8::1]/p"),
+])
+def test_normalize_keeps_ipv6_brackets(url, key):
+    assert normalize_url(url) == key
+    assert normalize_url(key) == key

@@ -51,6 +51,8 @@ def normalize_url(url: str) -> str:
         port = parts.port
     except ValueError:
         port = None
+    if ":" in host:
+        host = f"[{host}]"  # IPv6 literal: hostname drops the brackets, a netloc needs them
     netloc = host  # user:password@ is dropped; it is not part of a page's identity
     if port is not None and port != _DEFAULT_PORTS.get(scheme):
         netloc = f"{host}:{port}"
