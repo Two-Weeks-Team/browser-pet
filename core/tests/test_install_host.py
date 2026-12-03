@@ -1184,6 +1184,30 @@ def test_two_installs_that_use_each_others_data_folder_do_not_wait_on_each_other
     assert sorted(p.name for p in h.iterdir()) == ["bin", f"{HOST_NAME}.json"]
 
 
+def test_a_manifest_folder_that_stays_held_ends_the_install_like_any_other_write_error(tmp_path, monkeypatch):
+    h, first, a, shared = tmp_path / "h", tmp_path / "first-h", tmp_path / "nm-a", tmp_path / "nm-shared"
+    shared.mkdir()
+    monkeypatch.setattr(ih, "SHARED_WAIT", 0.2)
+    held = os.open(shared, os.O_RDONLY)  # another data folder's install, holding it for longer than the wait
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(TimeoutError) as e:  # nothing written to a manifest folder yet: rolled back
+            install_host(extension_id="a" * 32, h=first, python=Path(sys.executable), browsers=(),
+                         extra_dirs=[shared], launch=["/usr/bin/true"])
+        assert e.value.filename == str(shared)
+        assert sorted(p.relative_to(first).as_posix() for p in first.rglob("*")) == ["bin"]
+        with pytest.raises(TimeoutError) as e:  # a manifest already written: kept, and recorded in relay.json
+            install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(),
+                         extra_dirs=[a, shared], launch=["/usr/bin/true"])
+        assert e.value.filename == str(shared)
+        assert not list(shared.iterdir())
+    finally:
+        os.close(held)
+    assert json.loads((h / "relay.json").read_text())["manifests"] == [str(a / f"{HOST_NAME}.json")]
+    assert (a / f"{HOST_NAME}.json").exists() and (h / "bin" / "mib-relay").exists()
+    assert not (h / "install.journal").exists()
+
+
 _INSTALL_FOR = r"""
 import sys
 from pathlib import Path
