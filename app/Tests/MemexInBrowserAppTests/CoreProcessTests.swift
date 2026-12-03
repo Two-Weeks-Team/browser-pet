@@ -22,6 +22,14 @@ final class CoreProcessTests: XCTestCase {
         return url
     }
 
+    /// A stand-in for a hung core: it ignores SIGTERM.
+    private func stubbornPython() throws -> URL {
+        let url = dir.appendingPathComponent("python3-stubborn")
+        try "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.1; done\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+
     /// Quitting from outside the menu (AppleScript, logout, restart) must stop the core too.
     func testCoreStopsWhenAppWillTerminate() throws {
         let center = NotificationCenter()
@@ -31,5 +39,34 @@ final class CoreProcessTests: XCTestCase {
         XCTAssertTrue(core.isRunning)
         center.post(name: NSApplication.willTerminateNotification, object: nil)
         XCTAssertFalse(core.isRunning)
+    }
+
+    /// A core that does not exit on SIGTERM (hung) is killed after the timeout instead of blocking forever.
+    func testStopKillsACoreThatDoesNotExit() throws {
+        let core = CoreProcess(python: try stubbornPython(), home: dir)
+        try core.start()
+        let pid = try XCTUnwrap(core.pid)
+        Thread.sleep(forTimeInterval: 0.2)  // let the shell install its SIGTERM trap
+        let t0 = Date()
+        core.stop(timeout: 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 3)
+        XCTAssertFalse(core.isRunning)
+        XCTAssertNotEqual(kill(pid, 0), 0)  // the process is gone
+    }
+
+    /// Restarting waits for the old core off the main thread, then starts a new one.
+    func testRestartStartsANewCoreAfterTheOldOneExits() async throws {
+        let core = CoreProcess(python: try stubbornPython(), home: dir)
+        try core.start()
+        let old = try XCTUnwrap(core.pid)
+        try await Task.sleep(for: .milliseconds(200))
+        let t0 = Date()
+        try await core.restart(timeout: 0.5)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(t0), 0.45)  // it really had to kill the old core
+        let new = try XCTUnwrap(core.pid)
+        XCTAssertNotEqual(new, old)
+        XCTAssertNotEqual(kill(old, 0), 0)
+        XCTAssertTrue(core.isRunning)
+        core.stop()
     }
 }

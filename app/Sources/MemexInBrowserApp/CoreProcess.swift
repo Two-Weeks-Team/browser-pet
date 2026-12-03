@@ -10,6 +10,7 @@ final class CoreProcess: @unchecked Sendable {
     private let python: URL
     private let home: URL
     private var process: Process?
+    private var stopping = false  // while the old core is being stopped, nothing starts a new one
     private let lock = NSLock()
     private(set) var lastExitCode: Int32?
     private var terminationObserver: NSObjectProtocol?
@@ -33,6 +34,7 @@ final class CoreProcess: @unchecked Sendable {
     func start() throws {
         lock.lock()
         defer { lock.unlock() }
+        if stopping { return }
         if let p = process, p.isRunning { return }
         let p = Process()
         p.executableURL = python
@@ -55,7 +57,14 @@ final class CoreProcess: @unchecked Sendable {
     var isRunning: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return process?.isRunning ?? false
+        return stopping || (process?.isRunning ?? false)
+    }
+
+    var pid: Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let p = process, p.isRunning else { return nil }
+        return p.processIdentifier
     }
 
     /// Stop the core whenever the app quits, not only from the menu: AppleScript quit, logout and
@@ -65,13 +74,40 @@ final class CoreProcess: @unchecked Sendable {
                                                  object: nil, queue: nil) { [weak self] _ in self?.stop() }
     }
 
-    func stop() {
+    /// SIGTERM, then SIGKILL if the core has not exited after `timeout` seconds (a hung core, or one
+    /// stopped with SIGSTOP, never handles SIGTERM). Returns once the process is gone or after a final
+    /// 2 s wait; it never blocks without a limit.
+    func stop(timeout: TimeInterval = 3) {
         lock.lock()
         let p = process
         process = nil
+        stopping = p != nil
         lock.unlock()
+        defer {
+            lock.lock()
+            stopping = false
+            lock.unlock()
+        }
         guard let p, p.isRunning else { return }
         p.terminate()  // SIGTERM: the core removes its socket and exits 0
-        p.waitUntilExit()
+        if !Self.waitForExit(p, timeout: timeout) {
+            kill(p.processIdentifier, SIGKILL)
+            _ = Self.waitForExit(p, timeout: 2)
+        }
+    }
+
+    /// Stop the old core off the calling thread, then start a new one once the old one is gone.
+    func restart(timeout: TimeInterval = 3) async throws {
+        await Task.detached { [self] in self.stop(timeout: timeout) }.value
+        try start()
+    }
+
+    private static func waitForExit(_ p: Process, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while p.isRunning {
+            if Date() >= deadline { return false }
+            usleep(20_000)
+        }
+        return true
     }
 }

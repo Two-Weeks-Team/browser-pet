@@ -36,9 +36,13 @@ final class AppModel: ObservableObject {
     }
 
     func restartCore() {
-        core.stop()
-        startCore()
+        // Waiting for the old core happens off the main thread, so the menu stays responsive.
         Task {
+            do {
+                try await core.restart()
+            } catch {
+                line = "코어를 시작하지 못했어요: \(error.localizedDescription)"
+            }
             try? await Task.sleep(for: .milliseconds(500))
             await refresh()
         }
