@@ -572,6 +572,34 @@ async def test_input_from_unknown_tab_counts(core_grace):
     await a.close()
 
 
+
+async def test_input_age_counts_the_grace_from_the_real_input(core_grace):
+    # A trailing report says the input happened 250 ms before the report; with a 0.3 s grace the
+    # profile stops typing about 50 ms after the report, not 300 ms after it.
+    a = await ext(core_grace, "p0", tabs=[(1, "https://a.example/x")])
+    await a.send({"type": "input", "tab_id": 1, "age_ms": 250})
+    await asyncio.sleep(0.15)
+    d = await inject(core_grace, revisit())
+    assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+    await a.close()
+
+
+@pytest.mark.parametrize("age", [-500, "250", True, float("nan"), 10_000])
+async def test_input_age_out_of_range_never_ends_typing_early(core_grace, age):
+    a = await ext(core_grace, "p0", tabs=[(1, "https://a.example/x")])
+    msg = {"type": "input", "tab_id": 1, "age_ms": age}
+    if age != age:  # NaN cannot be sent as JSON; send the raw token the way a broken client would
+        msg["age_ms"] = None
+    await a.send(msg)
+    await settle()
+    d = await inject(core_grace, revisit())
+    if isinstance(age, int) and not isinstance(age, bool) and age > 1000:
+        # clamped to 1000 ms: still older than the 0.3 s grace, so typing has already lapsed
+        assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+    else:
+        assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    await a.close()
+
 # --- CodeRabbit review ------------------------------------------------------------------------------
 
 

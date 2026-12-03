@@ -184,8 +184,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     }
     case "input":
-      // From content/input.js in the page or one of its frames: typing happened now.
-      if (tabId != null) send({ type: "input", tab_id: tabId });
+      // From content/input.js in the page or one of its frames: typing happened now, or age_ms ago
+      // for the last key of a burst, which is reported when the reporter's gap ends.
+      if (tabId != null) {
+        const m = { type: "input", tab_id: tabId };
+        if (Number.isInteger(msg.age_ms) && msg.age_ms > 0) m.age_ms = msg.age_ms;
+        send(m);
+      }
       return false;
     case "shown":
       if (Number.isInteger(msg.utterance_id)) send({ type: "shown", utterance_id: msg.utterance_id });

@@ -9,9 +9,10 @@
 
   const { createInputReporter } = await import(chrome.runtime.getURL("lib/typing.js"));
   const reporter = createInputReporter({
-    report: () => {
+    report: (ageMs) => {
       try {
-        chrome.runtime.sendMessage({ type: "input" }).catch(() => {});
+        const msg = ageMs > 0 ? { type: "input", age_ms: ageMs } : { type: "input" };
+        chrome.runtime.sendMessage(msg).catch(() => {});
       } catch (_) {
         /* extension reloaded: this page's script is orphaned */
       }

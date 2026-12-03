@@ -142,3 +142,24 @@ test("a failing storage write while opening the panel still answers the page", a
     sw.done();
   }
 });
+
+test("an input report passes its age to the core, and only a sane age", async () => {
+  const sw = await loadServiceWorker();
+  try {
+    const port = sw.ports[0];
+    const tab = { tab: { id: 4 } };
+    sw.listeners.message[0]({ type: "input", age_ms: 430 }, tab, () => {});
+    sw.listeners.message[0]({ type: "input" }, tab, () => {});
+    sw.listeners.message[0]({ type: "input", age_ms: "x" }, tab, () => {});
+    sw.listeners.message[0]({ type: "input", age_ms: -3 }, tab, () => {});
+    const inputs = port.sent.filter((m) => m.type === "input");
+    assert.deepEqual(inputs, [
+      { type: "input", tab_id: 4, age_ms: 430 },
+      { type: "input", tab_id: 4 },
+      { type: "input", tab_id: 4 },
+      { type: "input", tab_id: 4 },
+    ]);
+  } finally {
+    sw.done();
+  }
+});
