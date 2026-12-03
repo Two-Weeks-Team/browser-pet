@@ -23,7 +23,7 @@
       type,
       (e) => {
         const path = typeof e.composedPath === "function" ? e.composedPath() : [];
-        reporter.handleEvent({ type, target: path.length ? path[0] : e.target });
+        reporter.handleEvent({ type, isTrusted: e.isTrusted, target: path.length ? path[0] : e.target });
       },
       { capture: true, passive: true },
     );

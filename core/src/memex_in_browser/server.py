@@ -28,14 +28,17 @@ from .store import LogRow, Store
 LOG_LIMIT_MAX = 500
 LOG_REPLY_BUDGET = MAX_TO_EXTENSION - 64 * 1024  # bytes of rows in one get_log reply
 TYPING_GRACE_S = 2.0  # typing counts for this long after the last input report
-MAX_INPUT_AGE_MS = 1000  # a trailing input report may say its input is at most this old
+# A trailing input report (see extension/lib/typing.js) says how long before it the input happened. An
+# input this old or older has already lapsed, so its report says nothing about typing now.
+MAX_INPUT_AGE_MS = int(TYPING_GRACE_S * 1000)
 
 
-def _input_age_ms(value: Any) -> int:
-    """How long before the report the input happened. Anything odd counts as "just now"."""
+def _input_age_ms(value: Any) -> int | None:
+    """How long before the report the input happened, or None for an input that has already lapsed.
+    Anything odd counts as "just now"."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return 0
-    return min(value, MAX_INPUT_AGE_MS)
+    return value if value < MAX_INPUT_AGE_MS else None
 
 
 class AlreadyRunning(RuntimeError):
@@ -394,9 +397,11 @@ class Core:
             tab = conn.tabs.get(tab_id)
             if tab is None:  # a frame can report input before its tab reported the page
                 tab = conn.tabs[tab_id] = Tab("", "", True)
-            seen = self.clock() - timedelta(milliseconds=_input_age_ms(msg.get("age_ms")))
-            if tab.last_input is None or seen > tab.last_input:  # a late report never moves it back
-                tab.last_input = seen
+            age_ms = _input_age_ms(msg.get("age_ms"))
+            if age_ms is not None:  # a report that arrived after the grace ran out is not typing
+                seen = self.clock() - timedelta(milliseconds=age_ms)
+                if tab.last_input is None or seen > tab.last_input:  # a late report never moves it back
+                    tab.last_input = seen
         elif kind == "tab_closed":
             if conn.tabs.pop(msg.get("tab_id"), None) is not None:
                 await self.retry_deferred(conn.profile_id)

@@ -45,6 +45,8 @@ export function createInputReporter({
 
   function handleEvent(evt) {
     if (!evt || (evt.type !== "input" && evt.type !== "keydown") || !isEditable(evt.target)) return;
+    // Only the user's own input counts: an event a page script dispatches (isTrusted false) is not typing.
+    if (evt.isTrusted !== true) return;
     const t = now();
     if (t - lastReport >= minGapMs) {
       if (timer != null) clearTimer(timer);

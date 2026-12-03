@@ -32,7 +32,7 @@ MARKUP = '<img src=x onerror="window.__pwned=1">'
 
 def test_c1_three_profiles_connect(env):
     ids = set(env.profile_ids.values())
-    assert len(ids) == len(env.profile_ids) >= 3  # A, B, C for criterion ①, plus D for the typing tests
+    assert len(ids) == len(env.profile_ids) >= 3  # A, B, C for criterion ①, plus D and E for typing
     assert wait(lambda: connected(env) == ids, 20), status(env)
     st = status(env)
     assert {p["profile_id"] for p in st["profiles"]} == ids
@@ -176,6 +176,34 @@ def test_typing_counts_two_seconds_from_the_last_key(env):
                facts=revisit_facts())
     assert time.monotonic() - last_key < 2.0
     assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    page.close()
+
+
+def test_a_late_report_of_the_last_key_does_not_hold_speech_past_two_seconds(env):
+    """A busy renderer delays the report of the last key past the 2 s grace; 2.2 s after that key the
+    candidate is spoken, not deferred."""
+    page = env.open("E", "late-report")
+    page.click("#note")
+    page.keyboard.type("a")
+    time.sleep(0.43)
+    page.keyboard.type("b")  # inside the reporter's 500 ms gap: reported when the gap ends
+    last_key = time.monotonic()
+    # Keep the renderer busy past the grace, so the trailing report goes out 2.1 s late.
+    page.evaluate("() => { const end = performance.now() + 2130; while (performance.now() < end) {} }")
+    time.sleep(max(0.0, 2.2 - (time.monotonic() - last_key)))
+    d = inject(env, rule="revisit", profile="E", page=env.page_url("late-report"), evidence_ids=["late-report"],
+               facts=revisit_facts())
+    assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+    page.close()
+
+
+def test_an_input_event_made_by_the_page_is_not_typing(env):
+    page = env.open("E", "script-input")
+    page.evaluate("() => document.querySelector('#note').dispatchEvent(new Event('input', {bubbles: true}))")
+    time.sleep(0.2)
+    d = inject(env, rule="revisit", profile="E", page=env.page_url("script-input"), evidence_ids=["script-input"],
+               facts=revisit_facts())
+    assert (d["outcome"], d["reason"]) == ("bubble", "ok")
     page.close()
 
 

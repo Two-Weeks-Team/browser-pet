@@ -633,12 +633,32 @@ async def test_input_age_out_of_range_never_ends_typing_early(core_grace, age):
     await a.send(msg)
     await settle()
     d = await inject(core_grace, revisit())
-    if isinstance(age, int) and not isinstance(age, bool) and age > 1000:
-        # clamped to 1000 ms: still older than the 0.3 s grace, so typing has already lapsed
+    if isinstance(age, int) and not isinstance(age, bool) and age >= 2000:
+        # an input 2 s old or more has already lapsed: the report is ignored
         assert (d["outcome"], d["reason"]) == ("bubble", "ok")
     else:
         assert (d["outcome"], d["reason"]) == ("defer", "typing")
     await a.close()
+
+async def test_an_input_report_older_than_the_grace_is_ignored(core):
+    # A trailing report that arrives late (a busy renderer) for an input 2 s old or more says nothing
+    # about typing now; it must not be turned into a recent input. The grace here is the real 2 s.
+    a = await ext(core, "p0", tabs=[(1, "https://a.example/x")])
+    await a.send({"type": "input", "tab_id": 1, "age_ms": 2130})
+    await settle()
+    d = await inject(core, revisit())
+    assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+    await a.close()
+
+
+async def test_an_input_report_inside_the_grace_keeps_its_age(core):
+    a = await ext(core, "p0", tabs=[(1, "https://a.example/x")])
+    await a.send({"type": "input", "tab_id": 1, "age_ms": 1500})  # 0.5 s of typing left
+    await settle()
+    d = await inject(core, revisit())
+    assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    await a.close()
+
 
 # --- CodeRabbit review ------------------------------------------------------------------------------
 

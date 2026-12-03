@@ -1,4 +1,4 @@
-"""End-to-end setup: one core, four Chromium profiles with the unpacked extension, a local test page.
+"""End-to-end setup: one core, five Chromium profiles with the unpacked extension, a local test page.
 
 Nothing here touches a real Chrome profile: every profile is a fresh user-data-dir under /tmp.
 """
@@ -35,8 +35,9 @@ ARTIFACTS = ROOT / "e2e" / "artifacts"
 FIXTURE_PAGE = (ROOT / "e2e" / "fixtures" / "page.html").read_bytes()
 # A, B and C are the three profiles of criterion ①. D holds the typing tests, which fill its hourly cap
 # first, so their speech never uses up a bubble another test needs. Within a profile every test makes
-# the log state it checks (see fill_hourly_cap), so the tests pass in any order.
-PROFILES = ("A", "B", "C", "D")
+# the log state it checks (see fill_hourly_cap), so the tests pass in any order. E holds the tests whose
+# candidate must be spoken (a bubble): nothing else speaks there, and they use fewer bubbles than its cap.
+PROFILES = ("A", "B", "C", "D", "E")
 # Where to install the native messaging manifest: "user-data" (default: only
 # <user-data-dir>/NativeMessagingHosts), "browser" (only the per-browser folders in ~/Library) or "both".
 # Measured on macOS 27.2 with Playwright's Chrome for Testing: with --user-data-dir the browser reads only

@@ -20,43 +20,43 @@ const input = (type) => ({
 
 test("an input event in a text field is reported, and the value is never read", () => {
   const { r, reports } = setup();
-  r.handleEvent({ type: "input", target: input() });
+  r.handleEvent({ isTrusted: true, type: "input", target: input() });
   assert.deepEqual(reports, [0]);
 });
 
 test("non-editable targets are ignored", () => {
   const { r, reports } = setup();
-  r.handleEvent({ type: "keydown", target: { tagName: "DIV", isContentEditable: false } });
-  r.handleEvent({ type: "input", target: null });
+  r.handleEvent({ isTrusted: true, type: "keydown", target: { tagName: "DIV", isContentEditable: false } });
+  r.handleEvent({ isTrusted: true, type: "input", target: null });
   assert.deepEqual(reports, []);
 });
 
 test("contenteditable and textarea count", () => {
   const { r, reports, advance } = setup();
-  r.handleEvent({ type: "keydown", target: { tagName: "DIV", isContentEditable: true } });
+  r.handleEvent({ isTrusted: true, type: "keydown", target: { tagName: "DIV", isContentEditable: true } });
   advance(600);
-  r.handleEvent({ type: "keydown", target: { tagName: "TEXTAREA", isContentEditable: false } });
+  r.handleEvent({ isTrusted: true, type: "keydown", target: { tagName: "TEXTAREA", isContentEditable: false } });
   assert.deepEqual(reports, [0, 600]);
 });
 
 test("focus changes alone are not typing", () => {
   const { r, reports } = setup();
-  r.handleEvent({ type: "focusin", target: input() });
-  r.handleEvent({ type: "focusout", target: input() });
+  r.handleEvent({ isTrusted: true, type: "focusin", target: input() });
+  r.handleEvent({ isTrusted: true, type: "focusout", target: input() });
   assert.deepEqual(reports, []);
 });
 
 test("non-text input types such as checkbox are ignored", () => {
   const { r, reports } = setup();
-  r.handleEvent({ type: "input", target: input("checkbox") });
-  r.handleEvent({ type: "input", target: input("range") });
+  r.handleEvent({ isTrusted: true, type: "input", target: input("checkbox") });
+  r.handleEvent({ isTrusted: true, type: "input", target: input("range") });
   assert.deepEqual(reports, []);
 });
 
 test("reports are spaced by at least minGapMs while typing continues", () => {
   const { r, reports, advance } = setup(500);
   for (let i = 0; i < 12; i++) {
-    r.handleEvent({ type: "keydown", target: input("text") });
+    r.handleEvent({ isTrusted: true, type: "keydown", target: input("text") });
     advance(100);
   }
   // keys at 0..1100 ms: reported at 0, 500 and 1000
@@ -96,18 +96,18 @@ function setupTimers(minGapMs = 500) {
 
 test("the last input inside the gap is still reported when the gap ends, with its real time", () => {
   const { r, inputs, advance } = setupTimers(500);
-  r.handleEvent({ type: "keydown", target: input("text") }); // 0: reported now
+  r.handleEvent({ isTrusted: true, type: "keydown", target: input("text") }); // 0: reported now
   advance(430);
-  r.handleEvent({ type: "keydown", target: input("text") }); // 430: inside the gap
+  r.handleEvent({ isTrusted: true, type: "keydown", target: input("text") }); // 430: inside the gap
   advance(2000);
   assert.deepEqual(inputs, [0, 430]);
 });
 
 test("a key after the gap is reported at once and nothing trails it", () => {
   const { r, inputs, advance } = setupTimers(500);
-  r.handleEvent({ type: "keydown", target: input("text") });
+  r.handleEvent({ isTrusted: true, type: "keydown", target: input("text") });
   advance(700);
-  r.handleEvent({ type: "keydown", target: input("text") });
+  r.handleEvent({ isTrusted: true, type: "keydown", target: input("text") });
   advance(2000);
   assert.deepEqual(inputs, [0, 700]);
 });
@@ -115,10 +115,17 @@ test("a key after the gap is reported at once and nothing trails it", () => {
 test("steady typing reports at most once per gap and always ends with the last key", () => {
   const { r, inputs, advance } = setupTimers(500);
   for (let i = 0; i < 12; i++) {
-    r.handleEvent({ type: "keydown", target: input("text") });
+    r.handleEvent({ isTrusted: true, type: "keydown", target: input("text") });
     advance(100);
   }
   advance(2000);
   // keys at 0..1100 ms; reports at 0, 500, 1000 and 1500 stand for the keys at 0, 400, 900 and 1100
   assert.deepEqual(inputs, [0, 400, 900, 1100]);
+});
+
+test("events a page script makes (isTrusted false) are not typing", () => {
+  const { r, reports } = setup();
+  r.handleEvent({ isTrusted: false, type: "input", target: input() });
+  r.handleEvent({ type: "keydown", target: input() }); // no isTrusted at all: not known to be the user
+  assert.deepEqual(reports, []);
 });
