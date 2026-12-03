@@ -45,9 +45,13 @@ export function createBubbleGate({ isVisible, ack, startTimer }) {
       removed = true;
       waiting = null;
     },
-    /** The site was shown again ("다시 보이기"): the cat is back on the page. */
-    restore() {
+    /**
+     * The site was shown again ("다시 보이기"): the cat is back on the page. bubbleId is the bubble
+     * still in the cat's state, if any; it is presented again (acknowledged once, timer restarted).
+     */
+    restore(bubbleId = null) {
       removed = false;
+      if (bubbleId != null) this.entered(bubbleId);
     },
   };
 }

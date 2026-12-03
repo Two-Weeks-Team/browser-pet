@@ -77,3 +77,19 @@ test("after the cat is shown again, bubbles are presented as before", () => {
   gate.entered(8);
   assert.deepEqual(log, [["ack", 8], ["timer"]]);
 });
+
+test("showing the cat again while a bubble is in its state presents that bubble again", () => {
+  const { gate, log } = setup(true);
+  gate.entered(7); // acknowledged, timer started
+  gate.remove(); // hidden: the cat leaves the page with the bubble still in its state
+  gate.restore(7);
+  assert.deepEqual(log, [["ack", 7], ["timer"], ["timer"]]); // no second ack, but the timer runs again
+});
+
+test("a bubble that arrived while the cat was hidden is acknowledged when it is shown again", () => {
+  const { gate, log } = setup(true);
+  gate.remove();
+  gate.entered(8);
+  gate.restore(8);
+  assert.deepEqual(log, [["ack", 8], ["timer"]]);
+});

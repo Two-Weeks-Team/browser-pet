@@ -255,7 +255,7 @@
   function showCat() {
     if (host.isConnected) return;
     document.documentElement.appendChild(host);
-    gate.restore();
+    gate.restore(state.name === "bubble" ? state.utteranceId : null);
     reportTab();
   }
 
