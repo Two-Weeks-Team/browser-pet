@@ -28,7 +28,8 @@ def test_wrapper_exports_home_and_runs_relay(tmp_path):
                  launch=["false"])
     wrapper = (h / "bin" / "mib-relay").read_text()
     assert wrapper.startswith("#!/bin/sh\n") and "-I -m memex_in_browser.relay" in wrapper
-    assert json.loads((h / "relay.json").read_text()) == {"launch": ["false"]}
+    assert json.loads((h / "relay.json").read_text()) == {
+        "launch": ["false"], "manifests": [str(tmp_path / "nm" / f"{HOST_NAME}.json")]}
     # The wrapper really sets MIB_HOME, even with a quote in the path.
     out = subprocess.run(["/bin/sh", "-c", wrapper.replace("exec ", "echo \"$MIB_HOME\" #", 1)],
                          capture_output=True, text=True)
@@ -128,3 +129,26 @@ def test_cli_dev_core_launches_the_cli_core_directly(monkeypatch, capsys, tmp_pa
 def test_cli_dev_core_and_launch_json_conflict(monkeypatch, capsys, tmp_path):
     with pytest.raises(SystemExit):
         _run_cli(monkeypatch, capsys, tmp_path, "--dev-core", "--launch-json", '["true"]')
+
+
+def test_uninstalling_one_browser_keeps_the_relay_for_the_others(tmp_path):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a], launch=())
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[b], launch=())
+    removed = uninstall_host(h=h, browsers=(), extra_dirs=[a])
+    assert removed == [a / f"{HOST_NAME}.json"]
+    assert (b / f"{HOST_NAME}.json").exists() and (h / "bin" / "mib-relay").exists() and (h / "relay.json").exists()
+    removed = uninstall_host(h=h, browsers=(), extra_dirs=[b])
+    assert b / f"{HOST_NAME}.json" in removed
+    assert not (h / "bin" / "mib-relay").exists() and not (h / "relay.json").exists()
+
+
+def test_a_known_browser_folder_still_holding_our_manifest_keeps_the_relay(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    h = tmp_path / "h"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=("chrome", "chromium"), launch=())
+    (h / "relay.json").write_text('{"launch": []}')  # written by an older install: no record of manifests
+    uninstall_host(h=h, browsers=("chromium",))
+    assert (h / "bin" / "mib-relay").exists()
+    uninstall_host(h=h, browsers=("chrome",))
+    assert not (h / "bin" / "mib-relay").exists()

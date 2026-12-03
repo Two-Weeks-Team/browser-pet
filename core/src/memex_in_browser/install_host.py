@@ -99,7 +99,6 @@ def install_host(
     )
     if launch is None:
         launch = app_launch(h)
-    _write(h / "relay.json", json.dumps({"launch": list(launch)}, ensure_ascii=False) + "\n", 0o600)
     manifest = {
         "name": HOST_NAME,
         "description": "Memex in Browser relay to the core on this Mac",
@@ -113,17 +112,53 @@ def install_host(
         target = d / f"{HOST_NAME}.json"
         _write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
         written.append(target)
+    # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
+    manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
+    _write(h / "relay.json", json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n",
+           0o600)
     return written
 
 
+def _recorded_manifests(h: Path) -> list[str]:
+    try:
+        data = json.loads((Path(h) / "relay.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    found = data.get("manifests") if isinstance(data, dict) else None
+    return [m for m in found if isinstance(m, str)] if isinstance(found, list) else []
+
+
+def _uses_wrapper(manifest: Path, wrapper: Path) -> bool:
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("path") == str(wrapper)
+
+
 def uninstall_host(*, h: Path, browsers: Sequence[str] = ("chrome",), extra_dirs: Sequence[Path] = ()) -> list[Path]:
+    """Remove the chosen manifests; remove the shared wrapper and relay.json only when none is left."""
+    h = Path(h).absolute()
+    wrapper = _wrapper(h)
     removed = []
     for d in _manifest_dirs(browsers, extra_dirs):
         target = d / f"{HOST_NAME}.json"
         if target.exists():
             target.unlink()
             removed.append(target)
-    for p in (_wrapper(h), Path(h) / "relay.json"):
+    # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
+    # (an older relay.json has no record).
+    known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]
+    left = sorted({str(m) for m in [*map(Path, _recorded_manifests(h)), *known] if _uses_wrapper(m, wrapper)})
+    if left:
+        try:
+            data = json.loads((h / "relay.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        launch = data.get("launch", []) if isinstance(data, dict) else []
+        _write(h / "relay.json", json.dumps({"launch": launch, "manifests": left}, ensure_ascii=False) + "\n", 0o600)
+        return removed
+    for p in (wrapper, h / "relay.json"):
         if p.exists():
             p.unlink()
             removed.append(p)
