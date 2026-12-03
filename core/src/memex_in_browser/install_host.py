@@ -14,6 +14,7 @@ import json
 import os
 import plistlib
 import re
+import secrets
 import shlex
 import sys
 import tempfile
@@ -97,6 +98,9 @@ def _holding(h: Path):
         os.close(fd)  # closing releases the lock
 
 
+JOURNAL = "install.journal"  # in the data folder while an install has files set aside or written
+
+
 class RestoreError(OSError):
     """A failed install could not put every file back; the message names each one and where its original is."""
 
@@ -104,16 +108,30 @@ class RestoreError(OSError):
 class _Undo:
     """Moves each manifest and the wrapper aside (renamed in its own folder) before this run writes it, so a
     failed install can rename the original itself back: a symlink stays a symlink, and mode and extended
-    attributes stay. relay.json is not one of them; it is only ever replaced in one step."""
+    attributes stay. relay.json is not one of them; it is only ever replaced in one step.
 
-    def __init__(self) -> None:
+    Every file is recorded in the data folder's journal before it is moved aside or written, and the
+    journal is removed once the install is committed or put back. A run that is killed leaves the journal,
+    and the next install or uninstall puts the files back first (_recover)."""
+
+    def __init__(self, journal: Path) -> None:
+        self._journal = journal
         self._aside: dict[Path, Path | None] = {}  # file -> its original set aside, None when it was new
+        self._relay: str | None = None  # the relay.json about to be written, once it is known
         self.stuck = False  # a file whose write failed is not back yet; restore() tries it again
+
+    def _record(self) -> None:
+        files = [[str(p), None if a is None else str(a)] for p, a in self._aside.items()]
+        _write(self._journal, json.dumps({"files": files, "relay": self._relay}) + "\n", 0o600)
 
     def write(self, path: Path, text: str, mode: int) -> None:
         first = path not in self._aside
         if first:
-            self._aside[path] = self._move_aside(path)
+            aside = path.parent / f".{path.name}.{secrets.token_hex(6)}.orig" if os.path.lexists(path) else None
+            self._aside[path] = aside
+            self._record()  # before anything is moved or written
+            if aside is not None:
+                self._move_aside(path, aside)
         try:
             _write(path, text, mode)
         except OSError:
@@ -127,17 +145,10 @@ class _Undo:
             raise
 
     @staticmethod
-    def _move_aside(path: Path) -> Path | None:
-        if not os.path.lexists(path):
-            return None
-        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".orig")
-        os.close(fd)
-        try:
-            os.rename(path, name)  # replaces the empty placeholder
-        except OSError:
-            os.unlink(name)
-            raise
-        return Path(name)
+    def _move_aside(path: Path, aside: Path) -> None:
+        if os.path.lexists(aside):
+            raise FileExistsError(17, "a file already has the name chosen for the original", str(aside))
+        os.rename(path, aside)
 
     @staticmethod
     def _put_back(path: Path, aside: Path | None) -> None:
@@ -150,15 +161,26 @@ class _Undo:
         kept = f"; the original is kept at {aside}" if aside is not None else ""
         return f"could not put back {path} ({error}){kept}"
 
+    def committing(self, relay_text: str) -> None:
+        """Record the relay.json about to be written: once it is there, the install is done."""
+        self._relay = relay_text
+        self._record()
+
     def restore(self) -> list[str]:
-        """Put every file back, newest first; returns what could not be put back."""
+        """Put every file back, newest first; returns what could not be put back. The journal stays when
+        something could not be, so the next run tries again."""
         problems = []
         for path, aside in reversed(list(self._aside.items())):
+            if aside is not None and not os.path.lexists(aside):
+                continue  # never moved aside (the move itself failed): the original is where it was
             try:
                 self._put_back(path, aside)
             except OSError as e:
                 problems.append(self._problem(path, e))
+        if problems:
+            return problems + [f"the record is kept at {self._journal}"]
         self._aside.clear()
+        self._journal.unlink(missing_ok=True)
         return problems
 
     def commit(self) -> None:
@@ -166,6 +188,47 @@ class _Undo:
             if aside is not None:
                 aside.unlink(missing_ok=True)
         self._aside.clear()
+        self._journal.unlink(missing_ok=True)
+
+
+def _recover(h: Path, report: Callable[[str], None] | None) -> None:
+    """Finish what a killed install left: put its files back, or, when it had already written relay.json,
+    remove the originals it set aside. Raises without changing anything when the journal cannot be read."""
+    journal = h / JOURNAL
+    try:
+        data = json.loads(journal.read_text(encoding="utf-8"))
+        files = [(Path(p), None if a is None else Path(a)) for p, a in data["files"]]
+        relay_text = data.get("relay")
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise OSError(f"could not read {journal}, the record of an interrupted install ({e}); "
+                      "nothing was changed") from e
+    say = report or (lambda _: None)
+    try:
+        done = relay_text is not None and (h / "relay.json").read_text(encoding="utf-8") == relay_text
+    except OSError:
+        done = False
+    problems = []
+    for path, aside in reversed(files):
+        try:
+            if done:
+                if aside is not None and os.path.lexists(aside):
+                    os.unlink(aside)
+                    say(f"finished an interrupted install: removed {aside}, the original of {path}")
+            elif aside is None:
+                if os.path.lexists(path):
+                    os.unlink(path)
+                    say(f"rolled back an interrupted install: removed {path}, which it had written")
+            elif os.path.lexists(aside):
+                _Undo._put_back(path, aside)
+                say(f"rolled back an interrupted install: put back {path}")
+        except OSError as e:
+            kept = f"; the original is kept at {aside}" if aside is not None else ""
+            problems.append(f"could not put back {path} ({e}){kept}")
+    if problems:
+        raise RestoreError("; ".join(problems) + f"; the record is kept at {journal}")
+    journal.unlink()
 
 
 def install_host(
@@ -176,8 +239,12 @@ def install_host(
     browsers: Sequence[str] = ("chrome",),
     extra_dirs: Sequence[Path] = (),
     launch: Sequence[str] | None = None,
+    on_recovered: Callable[[str], None] | None = None,
 ) -> list[Path]:
     """launch is what the relay runs when the core is down: None opens the Mac app, () runs nothing.
+
+    An install that was killed part way is first finished or put back from its journal; each step is
+    passed to on_recovered.
 
     When no manifest can be written, or relay.json cannot be, every file this run wrote is put back as it
     was (new manifests removed) and the error is raised. When some manifests are written and a later
@@ -192,6 +259,7 @@ def install_host(
     h = Path(h).absolute()
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _holding(h):  # one install or uninstall of a data folder at a time
+        _recover(h, on_recovered)
         recorded = _recorded_manifests(h)
         wrapper = _wrapper(h)
         wrapper.parent.mkdir(mode=0o700, exist_ok=True)
@@ -204,7 +272,7 @@ def install_host(
             "type": "stdio",
             "allowed_origins": [f"chrome-extension://{extension_id}/"],
         }
-        undo = _Undo()
+        undo = _Undo(h / JOURNAL)
         written: list[Path] = []
         failed: OSError | None = None
         try:
@@ -229,8 +297,9 @@ def install_host(
             # It is ours and only replaced in one step (never set aside): a run killed at any point leaves
             # the old one or the new one. What it held before is in `recorded`.
             manifests = sorted({*recorded, *(str(t) for t in written)})
-            _write(h / "relay.json",
-                   json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
+            relay_text = json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n"
+            undo.committing(relay_text)
+            _write(h / "relay.json", relay_text, 0o600)
         except BaseException as e:
             problems = undo.restore()
             if problems:
@@ -278,6 +347,7 @@ def uninstall_host(
     extra_dirs: Sequence[Path] = (),
     on_kept: Callable[[Path], None] | None = None,
     on_unreadable: Callable[[Path, Exception], None] | None = None,
+    on_recovered: Callable[[str], None] | None = None,
 ) -> list[Path]:
     """Remove the chosen manifests that point at this data folder's wrapper; remove the shared wrapper and
     relay.json only when none is left. A manifest that points elsewhere (another MIB_HOME) is kept and
@@ -289,6 +359,8 @@ def uninstall_host(
     wrapper = _wrapper(h)
     relay = h / "relay.json"
     with _holding(h) if h.is_dir() else contextlib.nullcontext():
+        if h.is_dir():
+            _recover(h, on_recovered)  # an install killed part way is put back first
         try:
             config = json.loads(relay.read_text(encoding="utf-8"))
             if not isinstance(config, dict):
@@ -356,6 +428,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     browsers = [b for b in (args.browser or ["chrome"]) if b != "none"]
     h = home()
+
+    def recovered(line: str) -> None:
+        print(line, file=sys.stderr)
+
     if args.action == "install":
         if not args.extension_id:
             parser.error("--extension-id is required for install")
@@ -371,7 +447,8 @@ def main(argv: list[str] | None = None) -> int:
                       "To run the core from this checkout instead, install with --dev-core.", file=sys.stderr)
         try:
             paths = install_host(extension_id=args.extension_id, h=h, python=Path(sys.executable),
-                                 browsers=browsers, extra_dirs=args.extra_dir, launch=launch)
+                                 browsers=browsers, extra_dirs=args.extra_dir, launch=launch,
+                                 on_recovered=recovered)
         except OSError as e:
             print(f"install failed: {e}", file=sys.stderr)
             return 1
@@ -387,8 +464,13 @@ def main(argv: list[str] | None = None) -> int:
         unread.append(p)
         print(f"kept {p}: could not read it ({e}), so the relay is kept as it is", file=sys.stderr)
 
-    for p in uninstall_host(h=h, browsers=browsers, extra_dirs=args.extra_dir, on_kept=kept,
-                            on_unreadable=unreadable):
+    try:
+        removed = uninstall_host(h=h, browsers=browsers, extra_dirs=args.extra_dir, on_kept=kept,
+                                 on_unreadable=unreadable, on_recovered=recovered)
+    except OSError as e:
+        print(f"uninstall failed: {e}", file=sys.stderr)
+        return 1
+    for p in removed:
         print(f"removed {p}")
     return 1 if unread else 0
 

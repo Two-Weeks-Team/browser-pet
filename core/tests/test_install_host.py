@@ -570,3 +570,67 @@ def test_relay_json_is_replaced_in_one_step_and_never_missing(tmp_path, monkeypa
     assert not list(h.glob(".relay.json.*"))
     assert sorted(json.loads(relay.read_text())["manifests"]) == [str(a / f"{HOST_NAME}.json"),
                                                                   str(b / f"{HOST_NAME}.json")]
+
+
+_KILLED_INSTALL = r"""
+import os, signal, sys
+from pathlib import Path
+from memex_in_browser import install_host as ih
+
+h, b, point = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+if point == "wrapper set aside":
+    real_move_aside = ih._Undo._move_aside
+
+    def move_aside(*args):
+        aside = real_move_aside(*args)
+        if any(isinstance(x, (str, Path)) and Path(x).name == "mib-relay" for x in args):
+            os.kill(os.getpid(), signal.SIGKILL)
+        return aside
+
+    ih._Undo._move_aside = move_aside if not isinstance(ih._Undo.__dict__["_move_aside"], staticmethod) \
+        else staticmethod(move_aside)
+else:  # "new manifest written"
+    real_write = ih._write
+
+    def write(path, text, mode):
+        real_write(path, text, mode)
+        if Path(path).name == ih.HOST_NAME + ".json":
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    ih._write = write
+ih.install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[b],
+                launch=["/usr/bin/false"])
+"""
+
+
+@pytest.mark.parametrize("point", ["wrapper set aside", "new manifest written"])
+@pytest.mark.parametrize("then", ["install", "uninstall"])
+def test_the_next_run_rolls_back_an_install_that_was_killed(tmp_path, monkeypatch, capsys, point, then):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    wrapper, relay, old = h / "bin" / "mib-relay", h / "relay.json", a / f"{HOST_NAME}.json"
+    before = _snapshot(wrapper, relay, old)
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(b), point], capture_output=True)
+    assert killed.returncode == -9, killed.stderr  # the install was killed part way through
+    left_behind = [p for d in (h, h / "bin", a, b) if d.exists() for p in d.iterdir() if p.name.endswith(".orig")]
+    assert left_behind or (b / f"{HOST_NAME}.json").exists()
+
+    capsys.readouterr()
+    if then == "install":
+        rc = ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", '["/usr/bin/true"]',
+                      "--extra-dir", str(b)])
+    else:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(b)])
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert "interrupted install" in err  # the recovery says what it did
+    assert not [p for d in (h, h / "bin", a, b) if d.exists() for p in d.iterdir()
+                if p.name.endswith((".orig", ".tmp")) or p.name == "install.journal"]
+    if then == "install":
+        assert sorted(json.loads(relay.read_text())["manifests"]) == [str(old), str(b / f"{HOST_NAME}.json")]
+        uninstall_host(h=h, browsers=(), extra_dirs=[b])  # removing only the new one keeps the shared wrapper
+        assert not (b / f"{HOST_NAME}.json").exists()
+    assert _snapshot(wrapper, old) == {k: before[k] for k in (wrapper, old)}
+    assert json.loads(relay.read_text())["manifests"] == [str(old)]
