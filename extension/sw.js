@@ -1,6 +1,8 @@
 // Service worker: one native messaging port to the core per profile.
 // It forwards tab state from content scripts to the core and speech from the core to tabs.
 
+import { createProfileStore } from "./lib/profile.js";
+
 const HOST = "dev.memexinbrowser.relay";
 const PROTOCOL = 1;
 const BACKOFF_S = [1, 2, 4, 8, 16, 30];
@@ -16,19 +18,8 @@ let reqSeq = 0;
 const pending = new Map(); // req_id -> sendResponse
 const tabs = new Map(); // tab_id -> last tab message (re-sent after reconnect)
 
-async function profile() {
-  const got = await chrome.storage.local.get(["profile_id", "profile_name"]);
-  let { profile_id, profile_name } = got;
-  if (!profile_id) {
-    profile_id = crypto.randomUUID();
-    profile_name = "프로필 " + profile_id.slice(0, 4);
-    await chrome.storage.local.set({ profile_id, profile_name });
-  } else if (!profile_name) {
-    profile_name = "프로필 " + profile_id.slice(0, 4);
-    await chrome.storage.local.set({ profile_name });
-  }
-  return { profile_id, profile_name };
-}
+const profiles = createProfileStore(chrome.storage.local);
+const profile = () => profiles.get();
 
 async function publishStatus() {
   try {
