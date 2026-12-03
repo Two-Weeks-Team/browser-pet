@@ -89,7 +89,7 @@ Each of these was decided while building and is recorded with what it costs if i
 - **Signing identity.** This keychain holds two `Apple Development` identities, which makes `codesign -s "Apple Development"` ambiguous; the build script resolves the first valid one to its SHA-1 (`SIGN_IDENTITY` overrides).
 - **App restarts its core** when a status request fails and its own core process is not running (covers a core crash and the other app instance quitting).
 - **CHANGELOG check.** `CHANGELOG.md` arrives with the docs PR; until then `check_versions.py` skips it when the file is missing or has only `Unreleased`.
-- **Rename.** The product was renamed to Memex in Browser during M1. The message type `pet_state` became `cat_state` and the event `pet_click` became `cat_click`, so the code never says "pet". The protocol was unreleased; fields and framing did not change.
+- **Rename.** The product was renamed to Memex in Browser during M1. The cat's state message and click event were renamed with it and are now `cat_state` and `cat_click`; the code calls the character a cat. The protocol was unreleased; fields and framing did not change.
 - **No-network check.** `test_no_network.py` scans the core's imports for network modules as M1 evidence for "no outgoing connections"; a runtime measurement belongs to M2a.
 
 ## Known limitations
