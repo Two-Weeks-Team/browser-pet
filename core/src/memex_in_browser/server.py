@@ -394,7 +394,9 @@ class Core:
             tab = conn.tabs.get(tab_id)
             if tab is None:  # a frame can report input before its tab reported the page
                 tab = conn.tabs[tab_id] = Tab("", "", True)
-            tab.last_input = self.clock() - timedelta(milliseconds=_input_age_ms(msg.get("age_ms")))
+            seen = self.clock() - timedelta(milliseconds=_input_age_ms(msg.get("age_ms")))
+            if tab.last_input is None or seen > tab.last_input:  # a late report never moves it back
+                tab.last_input = seen
         elif kind == "tab_closed":
             if conn.tabs.pop(msg.get("tab_id"), None) is not None:
                 await self.retry_deferred(conn.profile_id)

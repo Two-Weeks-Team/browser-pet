@@ -613,6 +613,17 @@ async def test_input_age_counts_the_grace_from_the_real_input(core_grace):
     await a.close()
 
 
+
+async def test_a_late_trailing_report_never_moves_the_last_input_back(core_grace):
+    # Frame B reports a fresh input; frame A's trailing report for an older input arrives after it.
+    a = await ext(core_grace, "p0", tabs=[(1, "https://a.example/x")])
+    await a.send({"type": "input", "tab_id": 1})
+    await a.send({"type": "input", "tab_id": 1, "age_ms": 250})
+    await asyncio.sleep(0.15)
+    d = await inject(core_grace, revisit())
+    assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    await a.close()
+
 @pytest.mark.parametrize("age", [-500, "250", True, float("nan"), 10_000])
 async def test_input_age_out_of_range_never_ends_typing_early(core_grace, age):
     a = await ext(core_grace, "p0", tabs=[(1, "https://a.example/x")])
