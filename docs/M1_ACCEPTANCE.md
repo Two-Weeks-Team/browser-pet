@@ -16,12 +16,12 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 213 passed |
+| `.venv/bin/pytest core/tests -q` | 219 passed |
 | `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
-| `.venv/bin/pytest e2e -q` | 21 passed |
-| The same E2E tests with the collected IDs reversed (`-p no:randomly`) | 21 passed |
+| `.venv/bin/pytest e2e -q` | 22 passed |
+| The same E2E tests with the collected IDs reversed (`-p no:randomly`) | 22 passed |
 | `.venv/bin/pytest e2e/test_m1.py::test_core_restart_reconnects -q` | 1 passed (the restart test on its own) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
 
@@ -151,6 +151,16 @@ The review of `9445a99` found four Important issues and one Minor one. Each code
 | A4 | The steps to delete a data folder did not quit Chrome, so the relay started the core again | The steps quit Chrome (every profile) first, then the app and any hand-started core, check none is left, and delete | — | — |
 | A5 | "Typing" in the rulings counted 2 s from the last report | It counts from the last real input, as the code and the I5 row say | — | — |
 
+### Fifth review: Important 1, Minor 2
+
+The review of `622001b` found one Important issue and two Minor ones. Each fix has a test that failed first and is in its own commit. "Before → after" is the same reproduction run against `622001b` and against the fixed head, each from its own `git archive` copy.
+
+| # | Finding | Fix | Tests | Before → after |
+|---|---|---|---|---|
+| B1 | A rollback rewrote the old files' bytes, so a symlinked manifest became a plain file and the wrapper lost its extended attributes; a put-back that failed (a `.undo` path in the way) was ignored and left the failed request's manifest | Before a file is overwritten it is renamed aside to a unique name in its folder; a failed install removes the new file and renames the original back, and a successful one deletes the set-aside originals. A file that cannot be put back makes the install fail (`RestoreError`, CLI exit 1) naming the path and where its original is kept | `test_a_failed_install_puts_back_the_original_files_themselves`, `test_a_successful_install_leaves_no_set_aside_files`, `test_a_rollback_that_cannot_put_a_file_back_says_which_and_where_the_original_is`, `test_the_cli_fails_when_a_rollback_cannot_put_a_file_back` | symlink lost, extended attribute lost, failed request's origin left → symlink and attribute kept, old origin back; a blocked put-back: ignored → exit 1 with the path and the original's place |
+| B2 | An id above SQLite's integer range made the whole `get_log` fail, without its `req_id` | Ids outside 1 … 2^63−1 are dropped and the rest are looked up; a failed read answers `internal_error` with the `req_id` | `test_get_log_ignores_ids_outside_the_sqlite_integer_range`, `test_get_log_that_fails_answers_with_its_req_id` | valid id with `2**63`: `internal_error`, no `req_id` → `log` with the valid row |
+| B3 | Two windows of one profile shared one picked dot, so pressing a dot in one window changed the other window's panel | The pick is stored per window (`panel_ids:<windowId>`); each panel reads and follows only its own window's | `sw.test.js` panel-ids case, E2E `test_each_window_s_panel_lists_only_the_dot_pressed_in_that_window` | first window's panel after a dot pressed in the second: the second window's dot → still its own two dots |
+
 ## Owner checks in a real Chrome
 
 The agent did not open any real Chrome profile. Please run these on this Mac and tick each one.
@@ -188,7 +198,7 @@ Each of these was decided while building and is recorded with what it costs if i
 - **Last valid soul.** The copy is written atomically (0600) after every successful load. At start-up the core tries `soul.md`, then the copy, and shows the `soul.md` error when it does not parse. When `soul.md` is broken and there is no copy, every rule is off until the file is fixed (`test_first_start_with_a_broken_soul_and_no_copy_turns_every_rule_off`). Only when `soul.md` does not exist does the core write the bundled default and use it (`test_first_start_without_a_soul_writes_and_uses_the_bundled_one`).
 - **Node test command.** Node 24 treats `node --test extension/tests/` as a module path; the glob form `node --test 'extension/tests/*.test.js'` is used locally and in CI.
 - **Manifest.** Adds `action` (needed for the side panel fallback `openPanelOnActionClick`) and lists `lib/bubble.js`, `lib/typing.js`, `lib/cat_state.js` as web-accessible because content scripts cannot use static `import`. Cost: a page can probe those three files to detect the extension. A second content script, `content/input.js`, runs in every frame and only reports input; the cat stays in the top frame.
-- **Cat states.** The state machine keeps the connection state under a bubble or dot, so the cat returns to the right state when the bubble closes. A dot that arrives while a bubble is showing waits; when the bubble closes (it times out, or Escape on the focused cat) the dot shows, and pressing the cat opens it and records `shown_at` (`test_dot_arriving_during_a_bubble_waits_and_opens_later`). If several dots wait, or a dot arrives while one is drawn, they are all kept: one dot stands for all of them, opening it shows the latest text, records `shown_at` for every one of them, and opens the side panel. A dot is kept until it is pressed: a new bubble covers it, and it shows again when that bubble closes (`test_a_dot_stays_through_a_new_bubble_until_it_is_pressed`). The side panel opened from a dot lists that dot's rows first, marked "누른 점", besides the 50 most recent rows, however many rows came after them (`test_the_panel_opened_from_a_dot_lists_its_rows_first`).
+- **Cat states.** The state machine keeps the connection state under a bubble or dot, so the cat returns to the right state when the bubble closes. A dot that arrives while a bubble is showing waits; when the bubble closes (it times out, or Escape on the focused cat) the dot shows, and pressing the cat opens it and records `shown_at` (`test_dot_arriving_during_a_bubble_waits_and_opens_later`). If several dots wait, or a dot arrives while one is drawn, they are all kept: one dot stands for all of them, opening it shows the latest text, records `shown_at` for every one of them, and opens the side panel. A dot is kept until it is pressed: a new bubble covers it, and it shows again when that bubble closes (`test_a_dot_stays_through_a_new_bubble_until_it_is_pressed`). The side panel of the window where a dot was pressed lists that dot's rows first (each window keeps its own, `test_each_window_s_panel_lists_only_the_dot_pressed_in_that_window`), marked "누른 점", besides the 50 most recent rows, however many rows came after them (`test_the_panel_opened_from_a_dot_lists_its_rows_first`).
 - **Native messaging location for E2E.** With `--user-data-dir`, Chrome for Testing reads only `<user-data-dir>/NativeMessagingHosts`; installing into the `~/Library` browser folders alone connected 0 profiles. E2E installs into the user-data folders only by default (`MIB_E2E_NM=user-data`), so it never writes into `~/Library`. The opt-in `browser` and `both` modes write into the Chromium and Chrome for Testing folders under `~/Library`; they stop before writing if a `dev.memexinbrowser.relay.json` is already there, and remove only what they wrote.
 - **Isolated Python.** The bundled Python saw the builder's user site-packages. Python now runs with `-I` everywhere (build, app launch, relay wrapper) and `-B`, so the signed bundle never changes.
 - **Signing identity.** This keychain holds two `Apple Development` identities, which makes `codesign -s "Apple Development"` ambiguous; the build script resolves the first valid one to its SHA-1 (`SIGN_IDENTITY` overrides).
