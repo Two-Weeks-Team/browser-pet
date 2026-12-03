@@ -58,7 +58,7 @@ def install_host(
         wrapper,
         "#!/bin/sh\n"
         f"export MIB_HOME={shlex.quote(str(h))}\n"
-        f'exec {shlex.quote(str(Path(python).absolute()))} -m memex_in_browser.relay "$@"\n',
+        f'exec {shlex.quote(str(Path(python).absolute()))} -I -m memex_in_browser.relay "$@"\n',
         0o755,
     )
     _write(h / "relay.json", json.dumps({"launch": list(launch)}, ensure_ascii=False) + "\n", 0o600)
@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "install":
         if not args.extension_id:
             parser.error("--extension-id is required for install")
-        launch = json.loads(args.launch_json) if args.launch_json else [sys.executable, "-m", "memex_in_browser.cli", "run"]
+        launch = json.loads(args.launch_json) if args.launch_json else [sys.executable, "-I", "-m", "memex_in_browser.cli", "run"]
         try:
             paths = install_host(extension_id=args.extension_id, h=h, python=Path(sys.executable),
                                  browsers=browsers, extra_dirs=args.extra_dir, launch=launch)

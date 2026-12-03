@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install core
+        run: python -m pip install -e "core[dev]"
+      - name: Core tests
+        run: python -m pytest core/tests -q
+      - name: Extension tests
+        run: node --test 'extension/tests/*.test.js'
+      - name: Swift build
+        run: swift build --package-path app
+      - name: Swift tests
+        run: swift test --package-path app
+      - name: Versions agree
+        run: python scripts/check_versions.py
+# End-to-end tests (Playwright, three Chromium profiles) and app signing run locally;
+# their results are recorded in the stage pull request and docs/M1_ACCEPTANCE.md.

@@ -27,7 +27,7 @@ def test_wrapper_exports_home_and_runs_relay(tmp_path):
     install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[tmp_path / "nm"],
                  launch=["false"])
     wrapper = (h / "bin" / "mib-relay").read_text()
-    assert wrapper.startswith("#!/bin/sh\n") and "-m memex_in_browser.relay" in wrapper
+    assert wrapper.startswith("#!/bin/sh\n") and "-I -m memex_in_browser.relay" in wrapper
     assert json.loads((h / "relay.json").read_text()) == {"launch": ["false"]}
     # The wrapper really sets MIB_HOME, even with a quote in the path.
     out = subprocess.run(["/bin/sh", "-c", wrapper.replace("exec ", "echo \"$MIB_HOME\" #", 1)],
