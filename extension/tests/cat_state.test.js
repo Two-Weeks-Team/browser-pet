@@ -82,13 +82,41 @@ test("a waiting dot survives a stale timeout and a newer bubble", () => {
   assert.equal(s.utteranceId, 2);
 });
 
-test("the latest of several waiting dots is kept", () => {
+test("every dot that waits behind a bubble is kept; the one dot shown stands for all of them", () => {
   let s = reduce(init(), { type: "speak", text: "first", links: [], utterance_id: 1 });
   s = reduce(s, { type: "dot", text: "a", links: [], utterance_id: 2 });
   s = reduce(s, { type: "dot", text: "b", links: [], utterance_id: 3 });
+  assert.deepEqual(s.ids, [1]); // the open bubble is still only the first utterance
   s = reduce(s, { type: "bubble_timeout", utterance_id: 1 });
-  assert.equal(s.utteranceId, 3);
+  assert.equal(s.name, "dot");
+  assert.equal(s.utteranceId, 3); // the latest text is the one shown
   assert.equal(s.text, "b");
+  assert.deepEqual(s.ids, [2, 3]);
+  s = reduce(s, { type: "cat_click" });
+  assert.equal(s.name, "bubble");
+  assert.deepEqual(s.ids, [2, 3]); // opening the dot shows every waiting candidate
+  s = reduce(s, { type: "bubble_timeout", utterance_id: 3 });
+  assert.equal(s.name, "idle");
+  assert.deepEqual(s.ids, []);
+});
+
+test("a dot that arrives while a dot is drawn joins it instead of replacing it", () => {
+  let s = reduce(init(), { type: "dot", text: "a", links: [], utterance_id: 2 });
+  s = reduce(s, { type: "dot", text: "b", links: [], utterance_id: 3 });
+  assert.equal(s.name, "dot");
+  assert.equal(s.text, "b");
+  assert.deepEqual(s.ids, [2, 3]);
+  s = reduce(s, { type: "dot", text: "b again", links: [], utterance_id: 3 }); // a repeat adds nothing
+  assert.deepEqual(s.ids, [2, 3]);
+});
+
+test("a new bubble stands for itself only, and keeps dots that were waiting", () => {
+  let s = reduce(init(), { type: "speak", text: "first", links: [], utterance_id: 1 });
+  s = reduce(s, { type: "dot", text: "a", links: [], utterance_id: 2 });
+  s = reduce(s, { type: "speak", text: "second", links: [], utterance_id: 4 });
+  assert.deepEqual(s.ids, [4]);
+  s = reduce(s, { type: "bubble_close" });
+  assert.deepEqual([s.name, s.ids], ["dot", [2]]);
 });
 
 test("closing the bubble by hand also brings out a waiting dot", () => {

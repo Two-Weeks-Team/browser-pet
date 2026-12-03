@@ -228,14 +228,19 @@ def test_dot_arriving_during_a_bubble_waits_and_opens_later(env):
     page.mouse.click(*cat)  # opens the first dot as a bubble
     assert wait(lambda: shown_at(env, first["utterance_id"]), 3)
     page.mouse.move(10, 10)  # off the cat and the bubble, so the bubble's timer runs
-    page.evaluate("history.pushState({}, '', '/p/dot-wait-2')")
-    time.sleep(1.5)  # the content script reports the new address within a second
-    second = inject(env, rule="revisit", profile="B", page=env.page_url("dot-wait-2"), evidence_ids=["dot-wait-2"],
-                    facts=revisit_facts())
-    assert second["outcome"] == "dot"
-    assert wait_for_dot(page, 10), "the dot that waited behind the bubble did not show"  # bubble times out at 8 s
-    page.mouse.click(*cat)
-    assert wait(lambda: shown_at(env, second["utterance_id"]), 3), "the dot that waited behind a bubble was lost"
+    waiting = []
+    for name in ("dot-wait-2", "dot-wait-3"):  # two dots arrive while the bubble is open
+        page.evaluate(f"history.pushState({{}}, '', '/p/{name}')")
+        time.sleep(1.5)  # the content script reports the new address within a second
+        d = inject(env, rule="revisit", profile="B", page=env.page_url(name), evidence_ids=[name],
+                   facts=revisit_facts())
+        assert d["outcome"] == "dot"
+        waiting.append(d["utterance_id"])
+    assert wait_for_dot(page, 10), "the dots that waited behind the bubble did not show"  # bubble times out at 8 s
+    assert all(shown_at(env, u) is None for u in waiting)
+    page.mouse.click(*cat)  # one dot stands for both; opening it shows both
+    assert wait(lambda: all(shown_at(env, u) for u in waiting), 3), \
+        [(u, shown_at(env, u)) for u in waiting]
     page.close()
 
 

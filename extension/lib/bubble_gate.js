@@ -5,13 +5,15 @@
 
 export function createBubbleGate({ isVisible, ack, startTimer }) {
   let removed = false;
-  let waiting = null; // { id } of a bubble that arrived while the tab was hidden
+  let waiting = null; // { id, ids } of a bubble that arrived while the tab was hidden
   let acked = null;
 
-  function present(id) {
+  // id is the bubble on screen; ids are every utterance it stands for (a dot opened by a click can
+  // stand for several candidates that waited), each acknowledged once.
+  function present(id, ids) {
     if (id != null && acked !== id) {
       acked = id;
-      ack(id);
+      for (const u of ids && ids.length ? ids : [id]) ack(u);
     }
     startTimer();
   }
@@ -21,13 +23,13 @@ export function createBubbleGate({ isVisible, ack, startTimer }) {
       return removed;
     },
     /** A bubble is now in the cat's state (a new utterance, or a dot opened by a click). */
-    entered(id) {
+    entered(id, ids = null) {
       if (removed) return;
       if (isVisible()) {
         waiting = null;
-        present(id);
+        present(id, ids);
       } else {
-        waiting = { id };
+        waiting = { id, ids };
       }
     },
     /** The bubble left the cat's state (timed out or replaced by a non-bubble state). */
@@ -36,9 +38,9 @@ export function createBubbleGate({ isVisible, ack, startTimer }) {
     },
     visibilityChanged() {
       if (removed || !waiting || !isVisible()) return;
-      const { id } = waiting;
+      const { id, ids } = waiting;
       waiting = null;
-      present(id);
+      present(id, ids);
     },
     /** The cat was hidden on this site and removed from the page. */
     remove() {
@@ -49,9 +51,9 @@ export function createBubbleGate({ isVisible, ack, startTimer }) {
      * The site was shown again ("다시 보이기"): the cat is back on the page. bubbleId is the bubble
      * still in the cat's state, if any; it is presented again (acknowledged once, timer restarted).
      */
-    restore(bubbleId = null) {
+    restore(bubbleId = null, ids = null) {
       removed = false;
-      if (bubbleId != null) this.entered(bubbleId);
+      if (bubbleId != null) this.entered(bubbleId, ids);
     },
   };
 }

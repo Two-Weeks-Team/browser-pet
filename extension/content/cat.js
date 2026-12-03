@@ -156,7 +156,7 @@
     if (state === before) return;
     render();
     if (state.name === "bubble" && (before.name !== "bubble" || before.utteranceId !== state.utteranceId)) {
-      gate.entered(state.utteranceId);
+      gate.entered(state.utteranceId, state.ids);
     }
     if (state.name !== "bubble") {
       clearTimeout(timer);
@@ -266,7 +266,8 @@
   function showCat() {
     if (host.isConnected) return;
     document.documentElement.appendChild(host);
-    gate.restore(state.name === "bubble" ? state.utteranceId : null);
+    if (state.name === "bubble") gate.restore(state.utteranceId, state.ids);
+    else gate.restore();
     reportTab();
   }
 

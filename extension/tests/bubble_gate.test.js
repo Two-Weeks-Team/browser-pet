@@ -134,3 +134,22 @@ test("focus leaving does not resume the timer while the pointer is over the bubb
   hold.pointerLeave();
   assert.deepEqual(log, ["pause", "pause", "resume"]);
 });
+
+test("a bubble opened from a dot acknowledges every utterance it stands for, once", () => {
+  const acks = [];
+  const gate = createBubbleGate({ isVisible: () => true, ack: (id) => acks.push(id), startTimer: () => {} });
+  gate.entered(3, [2, 3]);
+  gate.entered(3, [2, 3]);
+  assert.deepEqual(acks, [2, 3]);
+});
+
+test("a bubble that stands for several utterances waits for a hidden tab like any other", () => {
+  const acks = [];
+  let visible = false;
+  const gate = createBubbleGate({ isVisible: () => visible, ack: (id) => acks.push(id), startTimer: () => {} });
+  gate.entered(3, [2, 3]);
+  assert.deepEqual(acks, []);
+  visible = true;
+  gate.visibilityChanged();
+  assert.deepEqual(acks, [2, 3]);
+});
