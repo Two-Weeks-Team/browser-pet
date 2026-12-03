@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -137,6 +137,45 @@ def rows(env: Env, sql: str, args=()):
         return con.execute(sql, args).fetchall()
     finally:
         con.close()
+
+
+def bubbles_this_hour(env: Env, profile: str) -> int:
+    since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    return rows(env, "SELECT count(*) FROM utterance_log WHERE profile_id = ? AND outcome = 'bubble' AND ts >= ?",
+                (env.profile_ids[profile], since))[0][0]
+
+
+def fill_hourly_cap(env: Env, profile: str, tag: str) -> None:
+    """Use up the profile's bubbles this hour on pages with no tab, so its next candidate is a dot."""
+    for i in range(4):
+        d = inject(env, rule="revisit", profile=profile, page=env.page_url(f"{tag}-fill-{i}"),
+                   evidence_ids=[f"{tag}-fill-{i}"], facts=revisit_facts())
+        if d["outcome"] == "dot":
+            return
+    raise AssertionError(f"{profile} still speaks after 4 candidates: {d}")
+
+
+CAT_LABEL = "Memex in Browser 고양이: "
+DOT_LABEL = CAT_LABEL + "할 말이 있어요. 누르면 보여요"
+
+
+def cat_label(page: Page) -> str | None:
+    """The cat's accessible name, which carries its state. The cat sits in a closed shadow root, so it is
+    read from Chrome's accessibility tree over CDP rather than from the DOM."""
+    cdp = page.context.new_cdp_session(page)
+    try:
+        nodes = cdp.send("Accessibility.getFullAXTree").get("nodes", [])
+    finally:
+        cdp.detach()
+    for n in nodes:
+        name = (n.get("name") or {}).get("value") or ""
+        if name.startswith(CAT_LABEL):
+            return name
+    return None
+
+
+def wait_for_dot(page: Page, timeout: float = 3) -> bool:
+    return bool(wait(lambda: cat_label(page) == DOT_LABEL, timeout))
 
 
 def shown_at(env: Env, utterance_id: int):

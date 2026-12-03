@@ -11,7 +11,9 @@ from memex_in_browser.soul import default_soul_text
 
 from conftest import (
     ARTIFACTS,
+    bubbles_this_hour,
     connected,
+    fill_hourly_cap,
     inject,
     revisit_facts,
     rows,
@@ -19,6 +21,7 @@ from conftest import (
     start_core,
     status,
     wait,
+    wait_for_dot,
 )
 
 NEW_TEMPLATE = "{when} '{profile_name}'에서 {minutes}분 봤던 페이지예요."
@@ -34,12 +37,15 @@ def test_c1_three_profiles_connect(env):
 
 
 def test_c3_no_evidence_no_bubble(env):
+    ids = []
     for i in range(20):
         d = inject(env, rule="revisit", profile="A", page=env.page_url(f"noev-{i}"), evidence_ids=[], facts={})
         assert (d["outcome"], d["reason"]) == ("drop", "no_evidence")
-    assert rows(env, "SELECT count(*) FROM utterance_log WHERE shown_at IS NOT NULL")[0][0] == 0
-    assert rows(env, "SELECT count(*) FROM utterance_log WHERE outcome IN ('bubble','dot')")[0][0] == 0
-    assert rows(env, "SELECT count(*) FROM utterance_log WHERE reason = 'no_evidence'")[0][0] == 20
+        ids.append(d["utterance_id"])
+    # Only the 20 rows this test made: other tests may have spoken before it.
+    mine = rows(env, f"SELECT outcome, reason, shown_at FROM utterance_log WHERE id IN ({','.join('?' * 20)})", ids)
+    assert len(mine) == 20
+    assert all((o, r, s) == ("drop", "no_evidence", None) for o, r, s in mine)
 
 
 def test_c3_evidence_bubble_shown(env):
@@ -57,14 +63,15 @@ def test_c3_evidence_bubble_shown(env):
 
 def test_c4_hourly_cap_dot(env):
     pages = [env.open("B", f"c4-{i}") for i in range(5)]
+    left = max(0, 3 - bubbles_this_hour(env, "B"))  # 3 when this test runs first, as in a full run
     decisions = []
     for i in range(5):
         decisions.append(inject(env, rule="revisit", profile="B", page=env.page_url(f"c4-{i}"),
                                 evidence_ids=[f"visit-c4-{i}"], facts=revisit_facts()))
-    assert [d["outcome"] for d in decisions] == ["bubble"] * 3 + ["dot"] * 2
-    time.sleep(1.0)
-    pages[3].screenshot(path=str(ARTIFACTS / "c4.png"))
+    assert [d["outcome"] for d in decisions] == ["bubble"] * left + ["dot"] * (5 - left)
     # A dot is not shown text until the cat is pressed; pressing it opens the same text as a bubble.
+    assert wait_for_dot(pages[3])
+    pages[3].screenshot(path=str(ARTIFACTS / "c4.png"))
     dot_id = decisions[3]["utterance_id"]
     assert shown_at(env, dot_id) is None
     vp = pages[3].viewport_size
@@ -109,6 +116,13 @@ def test_c2_soul_reload_5s(env):
 def test_c5_log_rows_have_rule_and_evidence(env):
     """Every row names its rule and outcome; bubbles and dots carry at least one evidence id; dropped rows keep
     the evidence they were given (an empty list included) and the reason they were dropped."""
+    # Rows of each kind made here, so the check does not depend on which tests ran before.
+    # B: its cap is used up by test_c4 in a full run, and later B tests fill it themselves.
+    made = [inject(env, rule="revisit", profile="B", page=env.page_url("c5-noev"), evidence_ids=[], facts={})]
+    fill_hourly_cap(env, "B", "c5")  # bubbles until the cap, then a dot
+    made.append(inject(env, rule="revisit", profile="B", page=env.page_url("c5-dot"), evidence_ids=["c5-dot"],
+                       facts=revisit_facts()))
+    assert [d["outcome"] for d in made] == ["drop", "dot"]
     log = rows(env, "SELECT id, rule, outcome, reason, evidence_ids FROM utterance_log ORDER BY id")
     assert {o for _, _, o, _, _ in log} >= {"bubble", "dot", "drop"}
     for row_id, rule, outcome, reason, ev in log:
@@ -120,7 +134,7 @@ def test_c5_log_rows_have_rule_and_evidence(env):
             assert ids and all(isinstance(i, str) and i.strip() for i in ids), (row_id, ids)
         else:
             assert isinstance(reason, str) and reason.strip(), row_id
-    assert any(o == "drop" and json.loads(ev) == [] for _, _, o, _, ev in log)  # the 20 from test_c3
+    assert any(i == made[0]["utterance_id"] and json.loads(ev) == [] for i, _, _, _, ev in log)
 
 
 def test_typing_defers(env):
@@ -178,14 +192,14 @@ def test_typing_in_an_iframe_defers(env):
 
 
 def test_dot_arriving_during_a_bubble_waits_and_opens_later(env):
-    """B is over its hourly cap (test_c4), so every candidate for B becomes a dot."""
+    fill_hourly_cap(env, "B", "dot-wait")  # every candidate for B is a dot from here on
     page = env.open("B", "dot-wait-1")
     vp = page.viewport_size
     cat = (vp["width"] - 16 - 33, vp["height"] - 16 - 33)
     first = inject(env, rule="revisit", profile="B", page=env.page_url("dot-wait-1"), evidence_ids=["dot-wait-1"],
                    facts=revisit_facts())
     assert first["outcome"] == "dot"
-    time.sleep(0.5)
+    assert wait_for_dot(page)
     page.bring_to_front()
     page.mouse.click(*cat)  # opens the first dot as a bubble
     assert wait(lambda: shown_at(env, first["utterance_id"]), 3)
@@ -195,7 +209,7 @@ def test_dot_arriving_during_a_bubble_waits_and_opens_later(env):
     second = inject(env, rule="revisit", profile="B", page=env.page_url("dot-wait-2"), evidence_ids=["dot-wait-2"],
                     facts=revisit_facts())
     assert second["outcome"] == "dot"
-    time.sleep(8.5)  # the first bubble times out; the waiting dot shows
+    assert wait_for_dot(page, 10), "the dot that waited behind the bubble did not show"  # bubble times out at 8 s
     page.mouse.click(*cat)
     assert wait(lambda: shown_at(env, second["utterance_id"]), 3), "the dot that waited behind a bubble was lost"
     page.close()
@@ -263,12 +277,7 @@ def test_core_restart_reconnects(env):
     (ARTIFACTS / "restart.json").write_text(json.dumps({"seconds_to_reconnect": time.monotonic() - t0}))
     # Use up B's three bubbles this hour here (pages with no tab), so the same path runs whether this test
     # runs alone or after the others: the candidate below is a dot, pressing the cat opens it.
-    for i in range(4):
-        fill = inject(env, rule="revisit", profile="B", page=env.page_url(f"restart-fill-{i}"),
-                      evidence_ids=[f"restart-fill-{i}"], facts=revisit_facts())
-        if fill["outcome"] == "dot":
-            break
-    assert fill["outcome"] == "dot", fill
+    fill_hourly_cap(env, "B", "restart")
     # After reconnecting, speech reaches an open tab again: the dot is drawn and opens when pressed.
     page = env.open("B", "after-restart")
     page.bring_to_front()
@@ -276,6 +285,7 @@ def test_core_restart_reconnects(env):
     d = inject(env, rule="wiki_updated", profile="B", page=env.page_url("after-restart"),
                evidence_ids=["topic-restart"], facts={"topic": "시험 주제", "topic_id": "topic-restart"})
     assert d["outcome"] == "dot", d
+    assert wait_for_dot(page), "the dot did not reach the tab after the restart"
     vp = page.viewport_size
     page.mouse.click(vp["width"] - 16 - 33, vp["height"] - 16 - 33)
     assert wait(lambda: shown_at(env, d["utterance_id"]), 3), "speech did not reach the tab after the restart"
