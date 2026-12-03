@@ -592,3 +592,17 @@ async def test_retry_after_the_deadline_drops_as_stale(tmp_home):
     # Before the deadline a retry is decided as usual.
     d, _ = await core.process(c, deadline=now + timedelta(seconds=1))
     assert d.outcome == "bubble"
+
+
+async def test_get_log_stays_under_the_frame_limit_with_long_titles(core):
+    long_title = "가" * 30_000
+    for i in range(12):
+        cand = revisit(page=f"https://a.example/long-{i}", ev=f"long-{i}")
+        cand["facts"]["title"] = long_title
+        await inject(core, cand)
+    a = await ext(core, "p0")
+    await a.send({"type": "get_log", "limit": 50, "req_id": "r1"})
+    reply = await a.recv_type("log")
+    assert reply["req_id"] == "r1" and 1 <= len(reply["rows"]) <= 12
+    assert len(json.dumps(reply, ensure_ascii=False).encode()) < 1_000_000
+    await a.close()

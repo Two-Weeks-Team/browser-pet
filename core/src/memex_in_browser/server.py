@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import fcntl
+import json
 import os
 import sys
 from collections.abc import Callable
@@ -25,6 +26,7 @@ from .soul import Soul, SoulError, ensure_soul, load_soul
 from .store import LogRow, Store
 
 LOG_LIMIT_MAX = 500
+LOG_REPLY_BUDGET = MAX_TO_EXTENSION - 64 * 1024  # bytes of rows in one get_log reply
 TYPING_GRACE_S = 2.0  # typing counts for this long after the last input report
 
 
@@ -396,7 +398,17 @@ class Core:
                 limit = max(0, min(int(msg.get("limit", 50)), LOG_LIMIT_MAX))
             except (TypeError, ValueError):
                 limit = 50
-            reply = {"type": "log", "rows": [_row_json(r) for r in self.store.recent_log(conn.profile_id, limit)]}
+            rows, size, truncated = [], 0, False
+            for r in self.store.recent_log(conn.profile_id, limit):  # newest first
+                row = _row_json(r)
+                size += len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 1
+                if size > LOG_REPLY_BUDGET:  # long titles must not push the reply past one frame
+                    truncated = True
+                    break
+                rows.append(row)
+            reply = {"type": "log", "rows": rows}
+            if truncated:
+                reply["truncated"] = True
             if "req_id" in msg:
                 reply["req_id"] = msg["req_id"]
             await conn.send(reply)
