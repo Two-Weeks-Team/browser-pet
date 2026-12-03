@@ -1,0 +1,406 @@
+"""The core: one process that owns soul.md, the arbiter, the speech log and the Unix socket.
+
+It opens no TCP port and makes no outgoing connection.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import fcntl
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .arbiter import Candidate, Decision, Outcome, decide
+from .paths import db_path, device_id, lock_path, socket_path, soul_path
+from .protocol import MAX_FROM_EXTENSION, MAX_TO_EXTENSION, PROTOCOL, FrameTooLarge, encode, read_frame
+from .rules import Link, normalize_url
+from .soul import Soul, SoulError, ensure_soul, load_soul
+from .store import LogRow, Store
+
+LOG_LIMIT_MAX = 500
+
+
+class AlreadyRunning(RuntimeError):
+    """Another core holds the lock for this data folder."""
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass
+class Tab:
+    url: str
+    key: str
+    typing: bool
+    visible: bool
+
+
+@dataclass(eq=False)
+class Conn:
+    writer: asyncio.StreamWriter
+    client: str | None = None
+    profile_id: str | None = None
+    profile_name: str = ""
+    tabs: dict[Any, Tab] = field(default_factory=dict)
+
+    async def send(self, msg: dict) -> None:
+        if self.writer.is_closing():
+            return
+        try:
+            self.writer.write(encode(msg, MAX_TO_EXTENSION))
+            await self.writer.drain()
+        except (ConnectionError, RuntimeError):
+            pass
+
+
+@dataclass
+class Deferred:
+    candidate: Candidate
+    deadline: datetime
+
+
+def acquire_lock(h: Path) -> int:
+    fd = os.open(lock_path(h), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise AlreadyRunning(str(h)) from None
+    return fd
+
+
+def _candidate(raw: Any) -> Candidate:
+    if not isinstance(raw, dict):
+        raise ValueError("candidate must be an object")
+    ids = raw.get("evidence_ids") or []
+    facts = raw.get("facts") or {}
+    if not isinstance(ids, list) or not isinstance(facts, dict):
+        raise ValueError("evidence_ids must be a list and facts an object")
+    return Candidate(
+        rule=str(raw.get("rule", "")),
+        profile_id=str(raw.get("profile_id", "")),
+        page_url=str(raw.get("page_url", "")),
+        evidence_ids=tuple(str(e) for e in ids),
+        facts=facts,
+    )
+
+
+def _links_json(links: tuple[Link, ...]) -> list[dict]:
+    return [{"url": l.url, "title": l.title} for l in links]
+
+
+def _row_json(r: LogRow) -> dict:
+    return {
+        "id": r.id, "ts": r.ts, "profile_id": r.profile_id, "page_key": r.page_key, "rule": r.rule,
+        "evidence_ids": list(r.evidence_ids), "outcome": r.outcome, "reason": r.reason, "text": r.text,
+        "shown_at": r.shown_at, "links": _links_json(r.links),
+    }
+
+
+class Core:
+    def __init__(self, h: Path, *, defer_max_s: float, clock: Callable[[], datetime]) -> None:
+        self.h = h
+        self.clock = clock
+        self.defer_max = timedelta(seconds=defer_max_s)
+        self.device_id = device_id(h)
+        self.store = Store(db_path(h))
+        self.conns: set[Conn] = set()
+        self.deferred: dict[str, list[Deferred]] = {}
+        self.soul_file = ensure_soul(h)
+        self.soul_error: str | None = None
+        self.soul_stat: tuple[int, int] | None = None
+        self.soul: Soul = self._initial_soul()
+
+    def _stat(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(self.soul_file)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _initial_soul(self) -> Soul:
+        from .soul import default_soul_text, parse_soul
+
+        self.soul_stat = self._stat()
+        try:
+            return load_soul(self.soul_file)
+        except SoulError as e:
+            self.soul_error = str(e)
+            return parse_soul(default_soul_text())
+
+    # soul watching
+    async def check_soul(self) -> None:
+        st = self._stat()
+        if st == self.soul_stat:
+            return
+        self.soul_stat = st
+        try:
+            soul = load_soul(self.soul_file)
+        except SoulError as e:
+            self.soul_error = str(e)
+            return
+        self.soul_error = None
+        if soul.version != self.soul.version:
+            self.soul = soul
+            await self.broadcast({"type": "soul", "soul_name": soul.name})
+
+    async def broadcast(self, msg: dict) -> None:
+        for c in list(self.conns):
+            if c.client == "extension":
+                await c.send(msg)
+
+    # profiles
+    def _profile_typing(self, profile_id: str) -> bool:
+        return any(t.typing for c in self.conns if c.profile_id == profile_id for t in c.tabs.values())
+
+    def status(self) -> dict:
+        live = {c.profile_id: c.profile_name for c in self.conns if c.client == "extension" and c.profile_id}
+        profiles = [
+            {"profile_id": p.profile_id, "profile_name": live.get(p.profile_id, p.name),
+             "connected": p.profile_id in live}
+            for p in self.store.profiles()
+        ]
+        return {
+            "type": "status", "profiles": profiles, "soul_name": self.soul.name, "soul_version": self.soul.version,
+            "soul_error": self.soul_error, "protocol": PROTOCOL, "version": __version__,
+        }
+
+    # candidates
+    def _log(self, c: Candidate, d: Decision) -> int:
+        return self.store.log_decision(
+            now=self.clock(), device_id=self.device_id, profile_id=c.profile_id, page_url=c.page_url, rule=c.rule,
+            evidence_ids=c.evidence_ids, outcome=d.outcome.value, reason=d.reason, text=d.text, links=d.links,
+        )
+
+    async def process(self, c: Candidate, *, deadline: datetime | None = None) -> tuple[Decision, int | None]:
+        now = self.clock()
+        d = decide(c, now=now, typing=self._profile_typing(c.profile_id), soul=self.soul, history=self.store)
+        if d.outcome is Outcome.DEFER and deadline is not None:
+            # Still typing elsewhere in this profile: keep waiting under the original deadline.
+            self.deferred.setdefault(c.profile_id, []).append(Deferred(c, deadline))
+            return d, None
+        uid = self._log(c, d)
+        if d.outcome is Outcome.DEFER:
+            self.deferred.setdefault(c.profile_id, []).append(Deferred(c, now + self.defer_max))
+        elif d.outcome in (Outcome.BUBBLE, Outcome.DOT):
+            await self._deliver(c, d, uid)
+        return d, uid
+
+    async def _deliver(self, c: Candidate, d: Decision, uid: int) -> None:
+        key = normalize_url(c.page_url)
+        for conn in list(self.conns):
+            if conn.client != "extension" or conn.profile_id != c.profile_id:
+                continue
+            for tab_id, tab in list(conn.tabs.items()):
+                if tab.key != key:
+                    continue
+                msg = {"type": d.outcome.value if d.outcome is Outcome.DOT else "speak", "tab_id": tab_id,
+                       "utterance_id": uid, "text": d.text, "links": _links_json(d.links)}
+                if d.outcome is Outcome.BUBBLE:
+                    msg["rule"] = c.rule
+                await conn.send(msg)
+
+    async def retry_deferred(self, profile_id: str) -> None:
+        if self._profile_typing(profile_id):
+            return
+        waiting = self.deferred.pop(profile_id, [])
+        for item in waiting:
+            await self.process(item.candidate, deadline=item.deadline)
+
+    def expire_deferred(self) -> None:
+        now = self.clock()
+        for profile_id in list(self.deferred):
+            keep = []
+            for item in self.deferred[profile_id]:
+                if item.deadline <= now:
+                    self._log(item.candidate, Decision(Outcome.DROP, "stale"))
+                else:
+                    keep.append(item)
+            if keep:
+                self.deferred[profile_id] = keep
+            else:
+                del self.deferred[profile_id]
+
+    # connections
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        conn = Conn(writer)
+        try:
+            await self._serve_conn(conn, reader)
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            self.conns.discard(conn)
+            if conn.profile_id and conn.tabs:
+                conn.tabs.clear()
+                await self.retry_deferred(conn.profile_id)
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+
+    async def _error(self, conn: Conn, code: str, message: str) -> None:
+        await conn.send({"type": "error", "code": code, "message": message})
+
+    async def _serve_conn(self, conn: Conn, reader: asyncio.StreamReader) -> None:
+        while True:
+            try:
+                msg = await read_frame(reader, MAX_FROM_EXTENSION)
+            except (FrameTooLarge, ValueError) as e:
+                await self._error(conn, "bad_frame", str(e))
+                return
+            if msg is None:
+                return
+            kind = msg.get("type")
+            if conn.client is None:
+                if kind != "hello":
+                    await self._error(conn, "hello_required", "the first message must be hello")
+                    return
+                if msg.get("protocol") != PROTOCOL:
+                    await self._error(
+                        conn, "protocol_mismatch",
+                        f"core speaks protocol {PROTOCOL}, client sent {msg.get('protocol')!r}",
+                    )
+                    return
+                if not await self._hello(conn, msg):
+                    return
+                continue
+            await self._dispatch(conn, kind, msg)
+
+    async def _hello(self, conn: Conn, msg: dict) -> bool:
+        client = msg.get("client")
+        if client == "cli":
+            conn.client = "cli"
+            return True
+        if client != "extension":
+            await self._error(conn, "bad_hello", "client must be extension or cli")
+            return False
+        profile_id = msg.get("profile_id")
+        if not isinstance(profile_id, str) or not profile_id:
+            await self._error(conn, "bad_hello", "profile_id is required")
+            return False
+        conn.client = "extension"
+        conn.profile_id = profile_id
+        conn.profile_name = str(msg.get("profile_name") or profile_id)
+        self.store.upsert_profile(profile_id, conn.profile_name, self.device_id, self.clock())
+        self.conns.add(conn)
+        await conn.send({"type": "welcome", "device_id": self.device_id, "soul_name": self.soul.name,
+                         "protocol": PROTOCOL})
+        await conn.send({"type": "pet_state", "tab_id": None, "state": "idle"})
+        return True
+
+    async def _dispatch(self, conn: Conn, kind: Any, msg: dict) -> None:
+        if conn.client == "cli":
+            if kind == "status":
+                await conn.send(self.status())
+            elif kind == "inject":
+                try:
+                    c = _candidate(msg.get("candidate"))
+                except ValueError as e:
+                    await self._error(conn, "bad_candidate", str(e))
+                    return
+                d, uid = await self.process(c)
+                await conn.send({"type": "decision", "outcome": d.outcome.value, "reason": d.reason,
+                                 "utterance_id": uid})
+            else:
+                await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
+            return
+        # extension
+        if kind == "tab":
+            tab_id = msg.get("tab_id")
+            url = str(msg.get("url") or "")
+            was_typing = self._profile_typing(conn.profile_id)
+            conn.tabs[tab_id] = Tab(url, normalize_url(url), bool(msg.get("typing")), bool(msg.get("visible", True)))
+            if was_typing and not self._profile_typing(conn.profile_id):
+                await self.retry_deferred(conn.profile_id)
+        elif kind == "tab_closed":
+            had = conn.tabs.pop(msg.get("tab_id"), None)
+            if had is not None and had.typing:
+                await self.retry_deferred(conn.profile_id)
+        elif kind == "shown":
+            uid = msg.get("utterance_id")
+            if isinstance(uid, int) and not isinstance(uid, bool):
+                self.store.mark_shown(uid, self.clock())
+        elif kind == "get_log":
+            try:
+                limit = max(0, min(int(msg.get("limit", 50)), LOG_LIMIT_MAX))
+            except (TypeError, ValueError):
+                limit = 50
+            reply = {"type": "log", "rows": [_row_json(r) for r in self.store.recent_log(conn.profile_id, limit)]}
+            if "req_id" in msg:
+                reply["req_id"] = msg["req_id"]
+            await conn.send(reply)
+        elif kind == "set_profile_name":
+            name = str(msg.get("name") or "").strip()[:100]
+            if name:
+                conn.profile_name = name
+                self.store.upsert_profile(conn.profile_id, name, self.device_id, self.clock())
+        else:
+            await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
+
+    def close(self) -> None:
+        self.store.close()
+
+
+async def _every(interval: float, fn) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        await fn()
+
+
+async def serve(
+    h: Path,
+    *,
+    soul_poll_s: float = 1.0,
+    defer_max_s: float = 60.0,
+    ready: asyncio.Event | None = None,
+    clock: Callable[[], datetime] = utc_now,
+) -> None:
+    h = Path(h)
+    h.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(h, 0o700)
+    sock = socket_path(h)
+    lock_fd = acquire_lock(h)
+    core: Core | None = None
+    server: asyncio.base_events.Server | None = None
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            sock.unlink()  # stale socket from a core that died; we hold the lock, so it is not live
+        core = Core(h, defer_max_s=defer_max_s, clock=clock)
+        old_umask = os.umask(0o177)
+        try:
+            server = await asyncio.start_unix_server(core.handle, path=str(sock))
+        finally:
+            os.umask(old_umask)
+        os.chmod(sock, 0o600)
+        if ready is not None:
+            ready.set()
+
+        async def expire() -> None:
+            core.expire_deferred()
+
+        tasks = [
+            asyncio.create_task(_every(soul_poll_s, core.check_soul)),
+            asyncio.create_task(_every(min(0.1, max(0.01, defer_max_s / 5)), expire)),
+        ]
+        try:
+            async with server:
+                await server.serve_forever()
+        finally:
+            for t in tasks:
+                t.cancel()
+            for c in list(core.conns):
+                c.writer.close()
+    finally:
+        if server is not None:
+            server.close()
+            with contextlib.suppress(FileNotFoundError):
+                sock.unlink()
+        if core is not None:
+            core.close()
+        os.close(lock_fd)

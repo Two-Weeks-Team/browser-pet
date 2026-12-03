@@ -1,0 +1,359 @@
+import asyncio
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from browserpet.paths import db_path, socket_path, soul_path
+from browserpet.protocol import encode, read_frame
+from browserpet.server import serve
+from browserpet.soul import default_soul_text
+
+CORE = [sys.executable, "-m", "browserpet.cli"]
+NEW_TEMPLATE = "{when}에 '{profile_name}'에서 {minutes}분 봤어요."
+
+
+def revisit(page="https://a.example/x", ev="e1", profile="p0"):
+    return {
+        "rule": "revisit", "profile_id": profile, "page_url": page, "evidence_ids": [ev],
+        "facts": {"last_visit_at": datetime.now(timezone.utc).isoformat(), "profile_name": "업무",
+                  "dwell_seconds": 720, "title": "<b>t</b>"},
+    }
+
+
+@pytest.fixture
+def tmp_home():
+    h = Path(tempfile.mkdtemp(prefix="bp-", dir="/tmp"))
+    yield h
+    shutil.rmtree(h, ignore_errors=True)
+
+
+@asynccontextmanager
+async def started(h, **kw):
+    ready = asyncio.Event()
+    task = asyncio.create_task(serve(h, ready=ready, **kw))
+    done, _ = await asyncio.wait({task, asyncio.create_task(ready.wait())}, timeout=5,
+                                 return_when=asyncio.FIRST_COMPLETED)
+    if task in done:
+        task.result()
+    assert ready.is_set()
+    try:
+        yield h
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+@pytest.fixture
+async def core(tmp_home):
+    async with started(tmp_home, soul_poll_s=0.1):
+        yield tmp_home
+
+
+@pytest.fixture
+async def core_fast(tmp_home):
+    async with started(tmp_home, soul_poll_s=0.1, defer_max_s=0.5):
+        yield tmp_home
+
+
+class Client:
+    def __init__(self, reader, writer):
+        self.r, self.w = reader, writer
+
+    async def send(self, msg):
+        self.w.write(encode(msg))
+        await self.w.drain()
+
+    async def recv(self, timeout=5.0):
+        return await asyncio.wait_for(read_frame(self.r), timeout)
+
+    async def recv_type(self, type_, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while True:
+            msg = await self.recv(max(0.01, deadline - time.monotonic()))
+            if msg is None:
+                raise EOFError
+            if msg["type"] == type_:
+                return msg
+
+    async def close(self):
+        self.w.close()
+        try:
+            await self.w.wait_closed()
+        except Exception:
+            pass
+
+
+async def connect(h):
+    r, w = await asyncio.open_unix_connection(str(socket_path(h)))
+    return Client(r, w)
+
+
+async def ext(h, profile_id, name=None, tabs=()):
+    c = await connect(h)
+    await c.send({"type": "hello", "client": "extension", "protocol": 1, "profile_id": profile_id,
+                  "profile_name": name or profile_id, "ext_version": "0.1.0"})
+    welcome = await c.recv_type("welcome")
+    assert welcome["protocol"] == 1 and len(welcome["device_id"]) == 32
+    for tab_id, url in tabs:
+        await c.send({"type": "tab", "tab_id": tab_id, "url": url, "typing": False, "visible": True})
+    return c
+
+
+async def cli(h, msg, reply_type):
+    c = await connect(h)
+    await c.send({"type": "hello", "client": "cli", "protocol": 1})
+    await c.send(msg)
+    try:
+        return await c.recv_type(reply_type)
+    finally:
+        await c.close()
+
+
+async def status(h):
+    return await cli(h, {"type": "status"}, "status")
+
+
+async def inject(h, cand):
+    return await cli(h, {"type": "inject", "candidate": cand}, "decision")
+
+
+async def settle():
+    await asyncio.sleep(0.05)
+
+
+async def test_socket_mode_0600(core):
+    assert stat.S_IMODE(os.stat(socket_path(core)).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(core).st_mode) == 0o700
+
+
+async def test_stale_socket_removed(tmp_home):
+    socket_path(tmp_home).write_text("")
+    async with started(tmp_home):
+        assert await status(tmp_home)
+
+
+async def test_second_serve_in_process_refused(core):
+    from browserpet.server import AlreadyRunning
+
+    with pytest.raises(AlreadyRunning):
+        await serve(core)
+    assert await status(core)  # first core still serves; its socket was not removed
+
+
+async def test_three_profiles_distinct(core):
+    conns = [await ext(core, f"p{i}") for i in range(3)]
+    await settle()
+    st = await status(core)
+    assert {p["profile_id"] for p in st["profiles"] if p["connected"]} == {"p0", "p1", "p2"}
+    await conns[1].close()
+    await settle()
+    st = await status(core)
+    assert {p["profile_id"] for p in st["profiles"] if p["connected"]} == {"p0", "p2"}
+    assert {p["profile_id"] for p in st["profiles"]} == {"p0", "p1", "p2"}
+    for c in conns:
+        await c.close()
+
+
+async def test_status_fields(core):
+    st = await status(core)
+    assert st["soul_name"] == "보리" and st["soul_error"] is None and st["protocol"] == 1
+    assert st["version"] == "0.1.0" and len(st["soul_version"]) == 12
+
+
+async def test_inject_delivers_speak_to_matching_tab(core):
+    a = await ext(core, "p0", tabs=[(7, "https://a.example/x?utm_source=1"), (8, "https://a.example/other")])
+    b = await ext(core, "p1", tabs=[(7, "https://a.example/x")])
+    await settle()
+    d = await inject(core, revisit(page="https://a.example/x"))
+    assert d["outcome"] == "bubble" and d["reason"] == "ok" and isinstance(d["utterance_id"], int)
+    msg = await a.recv_type("speak")
+    assert msg["tab_id"] == 7 and msg["utterance_id"] == d["utterance_id"] and msg["rule"] == "revisit"
+    assert msg["text"] == "이 페이지는 오늘 '업무' 프로필에서 12분 읽었어요."
+    assert msg["links"] == [{"url": "https://a.example/x", "title": "<b>t</b>"}]
+    with pytest.raises(asyncio.TimeoutError):
+        await b.recv_type("speak", timeout=0.3)  # other profile gets nothing
+    await a.send({"type": "shown", "utterance_id": d["utterance_id"]})
+    await settle()
+    db = sqlite3.connect(db_path(core))
+    assert db.execute("SELECT shown_at FROM utterance_log WHERE id=?", (d["utterance_id"],)).fetchone()[0]
+    await a.close()
+    await b.close()
+
+
+async def test_inject_without_tab_still_logged(core):
+    d = await inject(core, revisit(page="https://nowhere.example/"))
+    assert d["outcome"] == "bubble"
+    rows = sqlite3.connect(db_path(core)).execute("SELECT outcome FROM utterance_log").fetchall()
+    assert rows == [("bubble",)]
+
+
+async def test_hourly_cap_sends_dot(core):
+    a = await ext(core, "p0", tabs=[(i, f"https://a.example/{i}") for i in range(5)])
+    await settle()
+    outs = [(await inject(core, revisit(page=f"https://a.example/{i}", ev=f"e{i}")))["outcome"] for i in range(5)]
+    assert outs == ["bubble"] * 3 + ["dot"] * 2
+    dot = await a.recv_type("dot")
+    assert dot["tab_id"] == 3 and dot["text"]
+    await a.close()
+
+
+async def test_soul_reload_within_5s_and_broken_soul_kept(core):
+    a = await ext(core, "p0", tabs=[(1, "https://a.example/1"), (2, "https://a.example/2"),
+                                    (3, "https://a.example/3")])
+    v0 = (await status(core))["soul_version"]
+    text = default_soul_text().replace("이 페이지는 {when} '{profile_name}' 프로필에서 {minutes}분 읽었어요.",
+                                       NEW_TEMPLATE).replace("name: 보리", "name: 콩")
+    soul_path(core).write_text(text, encoding="utf-8")
+    t0 = time.monotonic()
+    while (await status(core))["soul_version"] == v0:
+        assert time.monotonic() - t0 < 5
+        await asyncio.sleep(0.05)
+    assert (await a.recv_type("soul"))["soul_name"] == "콩"
+    await inject(core, revisit(page="https://a.example/1", ev="e1"))
+    assert (await a.recv_type("speak"))["text"] == "오늘에 '업무'에서 12분 봤어요."
+
+    v1 = (await status(core))["soul_version"]
+    soul_path(core).write_text(text[: text.index("rules:")], encoding="utf-8")  # half-written
+    t0 = time.monotonic()
+    while (st := await status(core))["soul_error"] is None:
+        assert time.monotonic() - t0 < 5
+        await asyncio.sleep(0.05)
+    assert st["soul_version"] == v1 and st["soul_name"] == "콩"
+    await inject(core, revisit(page="https://a.example/2", ev="e2"))
+    assert (await a.recv_type("speak"))["text"] == "오늘에 '업무'에서 12분 봤어요."
+
+    soul_path(core).write_text(default_soul_text(), encoding="utf-8")
+    t0 = time.monotonic()
+    while (st := await status(core))["soul_error"] is not None:
+        assert time.monotonic() - t0 < 5
+        await asyncio.sleep(0.05)
+    assert st["soul_name"] == "보리"
+    await a.close()
+
+
+async def test_typing_defers_then_speaks(core):
+    a = await ext(core, "p0", tabs=[(1, "https://a.example/x")])
+    await a.send({"type": "tab", "tab_id": 1, "url": "https://a.example/x", "typing": True, "visible": True})
+    await settle()
+    d = await inject(core, revisit())
+    assert (d["outcome"], d["reason"]) == ("defer", "typing")
+    with pytest.raises(asyncio.TimeoutError):
+        await a.recv_type("speak", timeout=0.3)
+    await a.send({"type": "tab", "tab_id": 1, "url": "https://a.example/x", "typing": False, "visible": True})
+    msg = await a.recv_type("speak")
+    assert msg["tab_id"] == 1
+    rows = sqlite3.connect(db_path(core)).execute("SELECT outcome, reason FROM utterance_log ORDER BY id").fetchall()
+    assert rows == [("defer", "typing"), ("bubble", "ok")]
+    await a.close()
+
+
+async def test_defer_expires_as_stale(core_fast):
+    a = await ext(core_fast, "p0", tabs=[(1, "https://a.example/x")])
+    await a.send({"type": "tab", "tab_id": 1, "url": "https://a.example/x", "typing": True, "visible": True})
+    await settle()
+    assert (await inject(core_fast, revisit()))["outcome"] == "defer"
+    await asyncio.sleep(1.0)
+    rows = sqlite3.connect(db_path(core_fast)).execute(
+        "SELECT outcome, reason, evidence_ids FROM utterance_log ORDER BY id").fetchall()
+    assert rows == [("defer", "typing", '["e1"]'), ("drop", "stale", '["e1"]')]
+    await a.send({"type": "tab", "tab_id": 1, "url": "https://a.example/x", "typing": False, "visible": True})
+    with pytest.raises(asyncio.TimeoutError):
+        await a.recv_type("speak", timeout=0.3)
+    await a.close()
+
+
+async def test_protocol_mismatch_rejected(core):
+    c = await connect(core)
+    await c.send({"type": "hello", "client": "extension", "protocol": 2, "profile_id": "p", "profile_name": "p",
+                  "ext_version": "9"})
+    err = await c.recv()
+    assert err["type"] == "error" and err["code"] == "protocol_mismatch"
+    assert await c.recv() is None  # closed
+
+
+async def test_message_before_hello_rejected(core):
+    c = await connect(core)
+    await c.send({"type": "status"})
+    err = await c.recv()
+    assert err["type"] == "error" and err["code"] == "hello_required"
+    assert await c.recv() is None
+
+
+async def test_get_log_and_set_profile_name(core):
+    a = await ext(core, "p0", name="이전")
+    await inject(core, revisit(page="https://a.example/z"))
+    await a.send({"type": "set_profile_name", "name": "업무"})
+    await a.send({"type": "get_log", "limit": 10, "req_id": "r1"})
+    log = await a.recv_type("log")
+    assert log["req_id"] == "r1" and log["rows"][0]["rule"] == "revisit" and log["rows"][0]["evidence_ids"] == ["e1"]
+    assert log["rows"][0]["links"] == [{"url": "https://a.example/z", "title": "<b>t</b>"}]
+    st = await status(core)
+    assert [p["profile_name"] for p in st["profiles"]] == ["업무"]
+    await a.close()
+
+
+async def test_bad_frame_closes_only_that_connection(core):
+    r, w = await asyncio.open_unix_connection(str(socket_path(core)))
+    body = b"not json"
+    w.write(len(body).to_bytes(4, "little") + body)
+    await w.drain()
+    msg = await asyncio.wait_for(read_frame(r), 5)
+    assert msg["type"] == "error" and msg["code"] == "bad_frame"
+    assert await status(core)
+
+
+@pytest.fixture
+def running_core(tmp_home):
+    env = dict(os.environ, BROWSERPET_HOME=str(tmp_home))
+    p = subprocess.Popen([*CORE, "run"], env=env, stderr=subprocess.PIPE)
+    t0 = time.monotonic()
+    while subprocess.run([*CORE, "status", "--json"], env=env, capture_output=True).returncode != 0:
+        assert time.monotonic() - t0 < 10 and p.poll() is None
+        time.sleep(0.1)
+    yield tmp_home, env, p
+    p.terminate()
+    p.wait(5)
+
+
+def test_second_run_exits_3(running_core):
+    _, env, _ = running_core
+    r = subprocess.run([*CORE, "run"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 3 and "already running" in r.stderr
+
+
+def test_cli_status_inject_and_paths(running_core, tmp_path):
+    h, env, p = running_core
+    st = json.loads(subprocess.run([*CORE, "status", "--json"], env=env, capture_output=True, text=True).stdout)
+    assert st["soul_name"] == "보리"
+    human = subprocess.run([*CORE, "status"], env=env, capture_output=True, text=True).stdout
+    assert "보리" in human
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps(revisit()), encoding="utf-8")
+    d = json.loads(subprocess.run([*CORE, "inject", "--file", str(f)], env=env, capture_output=True,
+                                  text=True).stdout)
+    assert d["outcome"] == "bubble"
+    paths = json.loads(subprocess.run([*CORE, "paths"], env=env, capture_output=True, text=True).stdout)
+    assert paths["socket"] == str(socket_path(h))
+    p.terminate()
+    assert p.wait(5) == 0
+    assert not socket_path(h).exists()
+
+
+def test_status_when_not_running(tmp_home):
+    env = dict(os.environ, BROWSERPET_HOME=str(tmp_home))
+    r = subprocess.run([*CORE, "status"], env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "not running" in r.stderr
