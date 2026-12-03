@@ -113,6 +113,13 @@ class RestoreError(OSError):
     """A failed install could not put every file back; the message names each one and where its original is."""
 
 
+def _names(path: str, expected: Path) -> bool:
+    """Whether path names expected: the same name in the same folder, the folders compared as real paths
+    (the data folder reached through a link is the same folder). The file itself is not resolved."""
+    return os.path.basename(path) == expected.name \
+        and os.path.realpath(os.path.dirname(path)) == os.path.realpath(expected.parent)
+
+
 def _entry_problem(h: Path, target: object, aside: object) -> str | None:
     """Why [target, aside] is not a journal entry this install could have made, or None when it is. The
     target is an absolute path to this data folder's wrapper or relay.json, or to a manifest (by its
@@ -120,7 +127,7 @@ def _entry_problem(h: Path, target: object, aside: object) -> str | None:
     if not isinstance(target, str) or not os.path.isabs(target):
         return f"{target!r} is not an absolute path"
     name = os.path.basename(target)
-    if target not in (str(_wrapper(h)), str(Path(h) / "relay.json")) and name != f"{HOST_NAME}.json":
+    if not (_names(target, _wrapper(h)) or _names(target, Path(h) / "relay.json")) and name != f"{HOST_NAME}.json":
         return f"{target} is not a file this install writes"
     if aside is None:
         return None
@@ -268,9 +275,10 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
     # Every step is planned and checked before the first one is taken: a recovery that could only do part of
     # its work changes nothing.
     steps, blocked = [], []
-    for folder, name in dict.fromkeys([(h, JOURNAL), (h, "relay.json"), (_wrapper(h).parent, _wrapper(h).name),
-                                       *((p.parent, p.name) for p, _ in files)]):
-        steps += [(p, None, "scratch") for p in _scratch(folder, name)]
+    places = [(h, JOURNAL), (h, "relay.json"), (_wrapper(h).parent, _wrapper(h).name),
+              *((p.parent, p.name) for p, _ in files)]
+    for (_, name), folder in {(os.path.realpath(f), n): f for f, n in reversed(places)}.items():
+        steps += [(p, None, "scratch") for p in _scratch(folder, name)]  # one folder by two names is swept once
     for path, aside in reversed(files):
         if done:
             if aside is not None and os.path.lexists(aside):

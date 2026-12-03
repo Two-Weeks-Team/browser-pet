@@ -680,6 +680,7 @@ def _bad_journals(h: Path, a: Path, work: Path) -> dict[str, object]:
     return {
         "a relative target": {"files": [["victim.txt", None]], "relay": None},
         "a target this install does not write": {"files": [[str(work / "victim.txt"), None]], "relay": None},
+        "another data folder's wrapper": {"files": [[str(work / "bin" / "mib-relay"), None]], "relay": None},
         "an original set aside in another folder": {"files": [[wrapper, str(work / ".mib-relay.0123456789ab.orig")]],
                                                    "relay": None},
         "an original set aside under another name": {"files": [[manifest, str(work / "victim.txt")]],
@@ -826,3 +827,37 @@ def test_the_cli_refuses_a_launch_json_that_is_not_a_list_of_text(tmp_path, monk
     assert exit_.value.code == 2
     assert "--launch-json" in capsys.readouterr().err
     assert not (h / "relay.json").exists() and not (tmp_path / "nm").exists()
+
+
+@pytest.mark.parametrize("killed_through", ["the real path", "a link to it"])
+@pytest.mark.parametrize("then", ["install", "uninstall"])
+def test_a_killed_install_is_recovered_through_another_path_to_its_data_folder(tmp_path, monkeypatch, capsys,
+                                                                               killed_through, then):
+    real, link, a, b = tmp_path / "h", tmp_path / "h-link", tmp_path / "nm-a", tmp_path / "nm-b"
+    install_host(extension_id="a" * 32, h=real, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    link.symlink_to(real, target_is_directory=True)
+    first, second = (real, link) if killed_through == "the real path" else (link, real)
+    wrapper = real / "bin" / "mib-relay"
+    before = _snapshot(wrapper)
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(first), str(b), "wrapper set aside"],
+                            capture_output=True)
+    assert killed.returncode == -9, killed.stderr
+    assert not wrapper.exists()  # set aside, then killed
+    scratch = real / "bin" / ".mib-relay.abcd1234.tmp"  # in a folder the recovery reaches by both names
+    scratch.write_text("scratch\n")
+    monkeypatch.setenv("MIB_HOME", str(second))
+    capsys.readouterr()
+    if then == "install":
+        rc = ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json",
+                      '["/usr/bin/true"]', "--extra-dir", str(a)])
+    else:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(b)])
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert "rolled back an interrupted install" in err
+    assert not (real / "install.journal").exists()
+    assert not list((real / "bin").glob(".mib-relay.*"))
+    assert err.count(scratch.name) == 1
+    if then == "uninstall":
+        assert _snapshot(wrapper) == before
