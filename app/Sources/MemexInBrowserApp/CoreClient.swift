@@ -33,8 +33,13 @@ final class CoreClient: Sendable {
     enum ClientError: Error { case closed, badFrame, coreError(String), timeout }
 
     let socketPath: String
+    /// Seconds before a request to a core that does not answer is given up.
+    let timeout: TimeInterval
 
-    init(socketPath: String) { self.socketPath = socketPath }
+    init(socketPath: String, timeout: TimeInterval = 3) {
+        self.socketPath = socketPath
+        self.timeout = timeout
+    }
 
     func status() async throws -> CoreStatus {
         let hello = try Frame.encode(["type": "hello", "client": "cli", "protocol": 1])
@@ -47,6 +52,8 @@ final class CoreClient: Sendable {
         let conn = NWConnection(to: .unix(path: socketPath), using: .tcp)
         let queue = DispatchQueue(label: "mib.core-client")
         defer { conn.cancel() }
+        // Cancelling completes any pending start or receive with an error, so a hung core cannot block us.
+        queue.asyncAfter(deadline: .now() + timeout) { conn.cancel() }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             let once = Once()
             conn.stateUpdateHandler = { state in

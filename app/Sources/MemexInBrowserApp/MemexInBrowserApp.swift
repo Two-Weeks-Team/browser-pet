@@ -6,6 +6,7 @@ final class AppModel: ObservableObject {
     @Published var line = "코어에 연결하는 중이에요."
     @Published var soulError: String?
     @Published var reachable = false
+    private var refreshing = false
 
     let home: URL
     let core: CoreProcess
@@ -43,6 +44,9 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() async {
+        guard !refreshing else { return }  // at most one request in flight
+        refreshing = true
+        defer { refreshing = false }
         do {
             let st = try await client.status()
             line = StatusLine.text(for: st)
