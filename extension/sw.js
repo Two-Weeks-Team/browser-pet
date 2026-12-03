@@ -1,0 +1,232 @@
+// Service worker: one native messaging port to the core per profile.
+// It forwards tab state from content scripts to the core and speech from the core to tabs.
+
+const HOST = "dev.browserpet.relay";
+const PROTOCOL = 1;
+const BACKOFF_S = [1, 2, 4, 8, 16, 30];
+const EXT_VERSION = chrome.runtime.getManifest().version;
+
+let port = null;
+let connecting = false;
+let connected = false;
+let attempt = 0;
+let reconnectTimer = null;
+let lastError = null;
+let reqSeq = 0;
+const pending = new Map(); // req_id -> sendResponse
+const tabs = new Map(); // tab_id -> last tab message (re-sent after reconnect)
+
+async function profile() {
+  const got = await chrome.storage.local.get(["profile_id", "profile_name"]);
+  let { profile_id, profile_name } = got;
+  if (!profile_id) {
+    profile_id = crypto.randomUUID();
+    profile_name = "프로필 " + profile_id.slice(0, 4);
+    await chrome.storage.local.set({ profile_id, profile_name });
+  } else if (!profile_name) {
+    profile_name = "프로필 " + profile_id.slice(0, 4);
+    await chrome.storage.local.set({ profile_name });
+  }
+  return { profile_id, profile_name };
+}
+
+async function publishStatus() {
+  try {
+    await chrome.storage.session.set({ core_status: { connected, lastError, attempt } });
+  } catch (_) {
+    /* storage.session unavailable */
+  }
+}
+
+function send(msg) {
+  if (!port) return false;
+  try {
+    port.postMessage(msg);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function toTab(tabId, msg) {
+  try {
+    await chrome.tabs.sendMessage(tabId, msg);
+  } catch (_) {
+    /* tab has no content script (chrome://, store pages) or was closed */
+  }
+}
+
+async function toAllTabs(msg) {
+  const all = await chrome.tabs.query({});
+  await Promise.all(all.map((t) => toTab(t.id, { ...msg, tab_id: t.id })));
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  const delay = BACKOFF_S[Math.min(attempt, BACKOFF_S.length - 1)] * 1000;
+  attempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, delay);
+}
+
+function onDisconnect() {
+  const err = chrome.runtime.lastError;
+  if (err && !lastError) lastError = err.message;
+  port = null;
+  connected = false;
+  for (const [, respond] of pending) respond({ type: "error", code: "core_disconnected", message: "코어와 연결이 끊겼어요." });
+  pending.clear();
+  publishStatus();
+  toAllTabs({ type: "pet_state", state: "not_recording" });
+  scheduleReconnect();
+}
+
+async function onCoreMessage(msg) {
+  if (!msg || typeof msg !== "object") return;
+  switch (msg.type) {
+    case "welcome":
+      connected = true;
+      attempt = 0;
+      lastError = null;
+      publishStatus();
+      for (const m of tabs.values()) send(m);
+      await toAllTabs({ type: "resync" });
+      break;
+    case "speak":
+    case "dot":
+      if (Number.isInteger(msg.tab_id)) await toTab(msg.tab_id, msg);
+      break;
+    case "pet_state":
+      if (Number.isInteger(msg.tab_id)) await toTab(msg.tab_id, msg);
+      else await toAllTabs(msg);
+      break;
+    case "log": {
+      const respond = pending.get(msg.req_id);
+      if (respond) {
+        pending.delete(msg.req_id);
+        respond(msg);
+      }
+      break;
+    }
+    case "soul":
+      await chrome.storage.session.set({ soul_name: msg.soul_name }).catch(() => {});
+      break;
+    case "core_unavailable":
+      lastError = "코어를 시작하지 못했어요.";
+      publishStatus();
+      break;
+    case "error":
+      lastError = `${msg.code}: ${msg.message}`;
+      publishStatus();
+      break;
+    default:
+      break;
+  }
+}
+
+async function connect() {
+  if (port || connecting) return;
+  connecting = true;
+  let p;
+  try {
+    p = await profile();
+  } finally {
+    connecting = false;
+  }
+  if (port) return;
+  try {
+    port = chrome.runtime.connectNative(HOST);
+  } catch (e) {
+    lastError = String(e && e.message ? e.message : e);
+    port = null;
+    publishStatus();
+    toAllTabs({ type: "pet_state", state: "not_recording" });
+    scheduleReconnect();
+    return;
+  }
+  port.onMessage.addListener((m) => {
+    onCoreMessage(m);
+  });
+  port.onDisconnect.addListener(onDisconnect);
+  send({
+    type: "hello",
+    client: "extension",
+    protocol: PROTOCOL,
+    profile_id: p.profile_id,
+    profile_name: p.profile_name,
+    ext_version: EXT_VERSION,
+  });
+}
+
+async function openPanel(tabId) {
+  try {
+    await chrome.sidePanel.open({ tabId });
+    await chrome.storage.local.set({ panel_open_method: "sidePanel.open" });
+    return { ok: true, method: "sidePanel.open" };
+  } catch (e) {
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+    const error = String(e && e.message ? e.message : e);
+    await chrome.storage.local.set({ panel_open_method: "action_click", panel_open_error: error });
+    return { ok: false, method: "action_click", error };
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== "object") return false;
+  const tabId = sender.tab && sender.tab.id;
+  switch (msg.type) {
+    case "tab": {
+      if (tabId == null) return false;
+      const m = { type: "tab", tab_id: tabId, url: String(msg.url || ""), typing: !!msg.typing, visible: !!msg.visible };
+      tabs.set(tabId, m);
+      send(m);
+      sendResponse({ connected });
+      return false;
+    }
+    case "shown":
+      if (Number.isInteger(msg.utterance_id)) send({ type: "shown", utterance_id: msg.utterance_id });
+      return false;
+    case "open_panel":
+      if (tabId == null) return false;
+      openPanel(tabId).then(sendResponse);
+      return true;
+    case "get_log": {
+      const req_id = `r${++reqSeq}`;
+      if (!send({ type: "get_log", limit: Math.min(Number(msg.limit) || 50, 500), req_id })) {
+        sendResponse({ type: "error", code: "core_disconnected", message: "코어에 연결되어 있지 않아요." });
+        return false;
+      }
+      pending.set(req_id, sendResponse);
+      return true;
+    }
+    case "set_profile_name": {
+      const name = String(msg.name || "").trim().slice(0, 100);
+      if (!name) return false;
+      chrome.storage.local.set({ profile_name: name }).then(() => {
+        send({ type: "set_profile_name", name });
+        sendResponse({ ok: true });
+      });
+      return true;
+    }
+    case "get_status":
+      profile().then((p) => sendResponse({ connected, lastError, ...p }));
+      return true;
+    default:
+      return false;
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabs.delete(tabId);
+  send({ type: "tab_closed", tab_id: tabId });
+});
+
+// The toolbar button always opens the side panel too, so the panel stays reachable
+// even where sidePanel.open() from a page click is not accepted.
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+
+chrome.runtime.onStartup.addListener(connect);
+chrome.runtime.onInstalled.addListener(connect);
+connect();
