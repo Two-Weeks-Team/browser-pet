@@ -16,7 +16,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 285 passed |
+| `.venv/bin/pytest core/tests -q` | 302 passed |
 | `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
@@ -211,8 +211,25 @@ The review asked for one rule across `install_host.py` instead of one fix per fi
 Places in `install_host.py` that still turn an unexpected state into a default, after this pass:
 
 - `find_app`: a folder it cannot list, or an `Info.plist` it cannot read or parse, is skipped as "not our app". The result only decides whether the CLI prints a note that the app is not installed; no file is changed.
-- `_uses_wrapper`: a manifest that is a link to nothing, is not JSON, or has no text `path` counts as "does not use this wrapper". It reads manifests, not `relay.json` or the journal. Chrome cannot start a host from such a file either, so nothing that works is cut off. One effect remains: when uninstall is asked to remove such a manifest, it keeps the file and reports it as belonging to another data folder.
+- `_uses_wrapper`: a manifest that is a link to nothing, is not JSON, or has no text `path` counts as "does not use this wrapper". It reads manifests, not `relay.json` or the journal. Chrome cannot start a host from such a file either, so nothing that works is cut off. Two effects remain:
+  - When uninstall is asked to remove such a manifest, it keeps the file and reports it as belonging to another data folder.
+  - Recovery keeps such a file (or such a scratch file) rather than removing it, because it cannot be shown to be this install's.
 - Outside this file, `relay.py`'s `_launch_cmd` still reads `relay.json` with `.get("launch") or []` and an `except` that returns `[]`: a `relay.json` it cannot use means the relay does not start the core. The change asked for was limited to `install_host.py`, so it is left as it is.
+
+### CodeRabbit on `ee8a983`
+
+The review has 6 inline comments (Major 1, Minor 5) and 3 Minor comments in its body only. All 9 were checked against the code. Eight are fixed, each with a test that failed first (for the two test findings, with a change to the code that the old test let through and the new one catches), in its own commit. One is answered.
+
+| Comment | Fix | Tests |
+|---|---|---|
+| Major: a rollback could remove another data folder's manifest written to the same browser folder after the kill | A manifest the journal says was new is removed only when it still points at this data folder's wrapper. One that points elsewhere is kept and reported. One that cannot be read stops the recovery before anything changes | `test_a_rollback_leaves_a_manifest_it_did_not_write` (another data folder installed there; it cannot be read) |
+| The journal was refused when recovery ran through another path to the same data folder | A target names the wrapper or `relay.json` when its folder is the same real path (the file itself is not resolved); another data folder's wrapper is still refused. The scratch sweep keys folders by real path, so one folder seen by two names is swept once | `test_a_killed_install_is_recovered_through_another_path_to_its_data_folder` (killed through the real path or a link × install/uninstall) |
+| A real folder at a manifest's path was set aside, and commit and every later recovery then failed to unlink it | Install refuses the path before it records or moves anything (`IsADirectoryError`, CLI exit 1); the folder is left as it is and the next run goes ahead | `test_a_folder_where_a_manifest_would_go_is_left_alone` |
+| Given a folder and a link to it as two `--extra-dir`, a rollback could leave the manifest the install wrote | A path that had no original always gets a removal step, run after the put-backs and skipped only if the file is still gone. Its folder is checked for write access only when something can be removed there | `test_a_rollback_removes_a_file_it_wrote_under_two_names`, `test_a_folder_with_nothing_to_undo_may_be_read_only` |
+| The `relay.json` replace test checked the old file only before `_write`, and counted any fsync | It checks inside the `os.replace` that swaps `relay.json` in: the old file is still whole, and the file moved in was fsynced, matched by device and inode | `test_relay_json_is_replaced_in_one_step_and_never_missing` (fails with `relay.json`'s fsync skipped, or with `relay.json` removed before the replace) |
+| A file that already had the drawn `.orig` name was recorded as the original; a rollback then put it in place of the real file | The name is drawn again until it is free, before it is recorded; if the rename still fails, the entry is taken out of the record before the error goes up | `test_a_file_that_already_has_the_chosen_original_name_is_not_taken_for_the_original`, `test_a_name_taken_between_choosing_it_and_the_move_is_not_taken_for_the_original` |
+| The scratch sweep could remove another data folder's in-flight scratch file in a shared browser folder | A manifest's scratch file is removed only when it holds this install's manifest; one that points elsewhere or is still empty is left; one that cannot be read stops the recovery | `test_scratch_files_in_a_shared_folder_are_removed_only_when_they_are_this_installs` |
+| When `relay.json`'s text did not change (only the extension ID did), a run killed before the replace counted as done | No change in behaviour; the docstring of `_recover` now states the rule. The text is recorded only after every other file is written, so when `relay.json` already holds it the files on disk are the finished install, and finishing it leaves the wrapper, manifests and `relay.json` consistent | — |
 
 ## Owner checks in a real Chrome
 
