@@ -193,3 +193,10 @@ def test_javascript_page_url_gets_no_link(soul, history):
 def test_3_evidence_ids_must_be_non_empty_strings(soul, history, ids):
     d = run(replace(valid_revisit(), evidence_ids=ids), soul, history)
     assert (d.outcome, d.reason) == (Outcome.DROP, "no_evidence")
+
+
+@pytest.mark.parametrize("dwell", ["NaN", "nan", "inf", "-Infinity", float("nan"), float("inf")])
+def test_3_non_finite_dwell_is_no_evidence(soul, history, dwell):
+    c = valid_revisit()
+    d = run(replace(c, facts=dict(c.facts, dwell_seconds=dwell)), soul, history)
+    assert (d.outcome, d.reason) == (Outcome.DROP, "no_evidence")

@@ -296,7 +296,13 @@ class Core:
                 if not await self._hello(conn, msg):
                     return
                 continue
-            await self._dispatch(conn, kind, msg)
+            try:
+                await self._dispatch(conn, kind, msg)
+            except ConnectionError:
+                raise
+            except Exception as e:  # noqa: BLE001 - one bad message must not cost the connection
+                print(f"core: {kind!r} failed: {type(e).__name__}: {e}", file=sys.stderr)
+                await self._error(conn, "internal_error", f"could not handle {kind!r}: {type(e).__name__}")
 
     async def _hello(self, conn: Conn, msg: dict) -> bool:
         client = msg.get("client")

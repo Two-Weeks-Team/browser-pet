@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -114,6 +115,8 @@ def template_vars(rule: str, facts: Mapping[str, Any], now: datetime) -> dict[st
             dwell = float(facts["dwell_seconds"])
         except (TypeError, ValueError) as e:
             raise MissingFacts("revisit: dwell_seconds is not a number") from e
+        if not math.isfinite(dwell):
+            raise MissingFacts("revisit: dwell_seconds is not a finite number")
         return {
             "when": _when(facts["last_visit_at"], now),
             "profile_name": str(facts["profile_name"]),

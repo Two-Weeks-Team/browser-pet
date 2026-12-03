@@ -470,3 +470,31 @@ async def test_raising_hourly_cap_is_rejected_and_cap_stays_3(core):
     assert "0-3" in st["soul_error"]
     outs = [(await inject(core, revisit(page=f"https://a.example/cap{i}", ev=f"cap{i}")))["outcome"] for i in range(5)]
     assert outs == ["bubble"] * 3 + ["dot"] * 2
+
+
+async def test_failure_while_processing_returns_error_and_keeps_connection(core, monkeypatch):
+    import memex_in_browser.server as server_mod
+
+    real = server_mod.Core.process
+
+    async def boom(self, c, **kw):
+        if c.page_url.endswith("/boom"):
+            raise RuntimeError("unexpected")
+        return await real(self, c, **kw)
+
+    monkeypatch.setattr(server_mod.Core, "process", boom)
+    c = await connect(core)
+    await c.send({"type": "hello", "client": "cli", "protocol": 1})
+    await c.send({"type": "inject", "candidate": revisit(page="https://a.example/boom")})
+    err = await c.recv_type("error")
+    assert err["code"] == "internal_error"
+    await c.send({"type": "inject", "candidate": revisit(page="https://a.example/fine")})
+    assert (await c.recv_type("decision"))["outcome"] == "bubble"
+    await c.close()
+
+
+async def test_nan_dwell_dropped_not_disconnected(core):
+    cand = revisit()
+    cand["facts"]["dwell_seconds"] = "NaN"
+    d = await inject(core, cand)
+    assert (d["outcome"], d["reason"]) == ("drop", "no_evidence")
