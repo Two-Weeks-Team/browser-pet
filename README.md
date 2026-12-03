@@ -1,8 +1,8 @@
-# browser-pet
+# Memex in Browser
 
 [한국어](README.ko.md)
 
-A pet in the corner of Chrome that remembers what you read, and keeps that memory on your Mac only.
+A memory of what you read in Chrome, kept on your Mac only. A small cat in the corner of the page tells you when that memory is relevant.
 
 > **Status: pre-alpha.** Nothing is installable yet. This repository currently holds the vision, the roadmap and the versioning plan. The first code arrives with [M1 Soul](docs/ROADMAP.md#m1-soul--010).
 
@@ -17,7 +17,7 @@ Besides page text, it records clicks, which parts of a page were on screen and f
 
 ## How it is built
 
-- A **Chrome extension** draws the pet and captures pages.
+- A **Chrome extension** draws the cat and captures pages.
 - A **Mac app** stores everything and runs the embedding model ([EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) on MLX), the vector index ([Qdrant Edge](https://qdrant.tech/documentation/edge/)) and the keyword index (SQLite FTS5) in its own process. There is no server to install and no TCP port.
 - Nothing from the memory leaves the Mac. Connecting your own AI (Claude Code, Codex, Gemini) over MCP comes in a later stage, off by default, with every call logged.
 

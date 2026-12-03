@@ -1,6 +1,6 @@
 # Roadmap
 
-Stages are built in order: soul, memory, harness, voice. A stage starts only after the previous one meets all of its exit criteria. There are no dates; estimates before measurement are not useful. Numeric thresholds are hypotheses and are adjusted from the previous stage's measurements. Each stage ships as one pull request and one minor version ([versioning](VERSIONING.md)). Each stage has a [GitHub milestone](https://github.com/Two-Weeks-Team/browser-pet/milestones).
+Stages are built in order: soul, memory, harness, voice. A stage starts only after the previous one meets all of its exit criteria. There are no dates; estimates before measurement are not useful. Numeric thresholds are hypotheses and are adjusted from the previous stage's measurements. Each stage ships as one pull request and one minor version ([versioning](VERSIONING.md)). Each stage has a [GitHub milestone](https://github.com/Two-Weeks-Team/memex-in-browser/milestones).
 
 | Stage | Version | Status |
 |---|---|---|
@@ -31,7 +31,7 @@ Chrome profile C ─ extension ─┘                         │ Unix socket (m
 
 - Only the core process opens the stores. A second process opening the same Qdrant Edge shard fails immediately (measured in M0), so the per-profile relays only forward messages.
 - The core opens no TCP port.
-- The extension draws the pet in a shadow DOM at the bottom right of the page and uses the Chrome side panel for search and the speech log.
+- The extension draws the cat in a shadow DOM at the bottom right of the page and uses the Chrome side panel for search and the speech log.
 
 ## M0 Measurements (done)
 
@@ -54,9 +54,9 @@ Image embedding measurements (speed, memory, text-to-image retrieval, mixed inde
 
 ## M1 Soul — 0.1.0
 
-**Scope.** Mac app skeleton (core and menu bar), Chrome extension (pet on the page, side panel), per-profile relay, `soul.md`, the speech arbiter and the speech log. The cat is drawn as a placeholder until the new design is chosen from 2–3 sketches; no existing character art is used.
+**Scope.** Mac app skeleton (core and menu bar), Chrome extension (the cat on the page, side panel), per-profile relay, `soul.md`, the speech arbiter and the speech log. The cat is drawn as a placeholder until the new design is chosen from 2–3 sketches; no existing character art is used.
 
-`soul.md` sets the pet's name, tone, the rules it may speak under (each can be switched off), the speech caps and the sites where it stays quiet. Saving the file reloads it.
+`soul.md` sets the cat's name, tone, the rules it may speak under (each can be switched off), the speech caps and the sites where it stays quiet. Saving the file reloads it.
 
 The first rules:
 
@@ -72,7 +72,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 **Exit criteria**
 
 1. Extensions installed in three Chrome profiles all connect to the core, and the core tells the three profiles apart.
-2. Saving `soul.md` changes the pet's tone and rules within 5 seconds.
+2. Saving `soul.md` changes the cat's tone and rules within 5 seconds.
 3. Twenty speech candidates without evidence produce zero bubbles; candidates with evidence become bubbles within the caps.
 4. Candidates over the hourly cap become a dot instead of a bubble.
 5. Every bubble and dot in the speech log carries a rule and evidence IDs.

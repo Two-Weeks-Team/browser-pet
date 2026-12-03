@@ -1,8 +1,8 @@
-# browser-pet
+# Memex in Browser
 
 [English](README.md)
 
-Chrome 화면 구석에 사는 펫입니다. 사용자가 읽은 것을 기억하고, 그 기록은 이 Mac 안에만 둡니다.
+Chrome에서 읽은 것을 기억하는 메모리입니다. 기록은 이 Mac 안에만 둡니다. 페이지 구석의 작은 고양이가 그 기록이 지금 필요할 때 알려 줍니다.
 
 > **상태: 사전 알파.** 아직 설치할 수 있는 것이 없습니다. 지금 이 저장소에는 비전, 로드맵, 버전 관리 계획만 있습니다. 첫 코드는 [M1 소울](docs/ROADMAP.md#m1-soul--010)과 함께 올라옵니다.
 
@@ -17,7 +17,7 @@ Chrome 화면 구석에 사는 펫입니다. 사용자가 읽은 것을 기억�
 
 ## 구성
 
-- **Chrome 확장**이 펫을 그리고 페이지를 수집합니다.
+- **Chrome 확장**이 고양이를 그리고 페이지를 수집합니다.
 - **Mac 앱**이 모든 기록을 저장합니다. 임베딩 모델([EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2), MLX), 벡터 색인([Qdrant Edge](https://qdrant.tech/documentation/edge/)), 낱말 색인(SQLite FTS5)을 앱 프로세스 안에서 돌립니다. 따로 설치할 서버가 없고 TCP 포트도 열지 않습니다.
 - 기록은 Mac 밖으로 나가지 않습니다. 사용자의 AI(Claude Code, Codex, Gemini)를 MCP로 연결하는 기능은 뒤 단계에 들어갑니다. 기본은 꺼져 있고, 모든 호출을 기록합니다.
 

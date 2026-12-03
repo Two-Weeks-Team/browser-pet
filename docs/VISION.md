@@ -2,7 +2,7 @@
 
 ## What it is
 
-A small pet lives in the corner of Chrome. Behind it runs a Mac app. The Mac app keeps a record of what you read in Chrome, stores it on your Mac only, and uses that record for three things:
+Memex in Browser is a Chrome extension and a Mac app. A small cat sits in the corner of the page; it is how the app talks to you. The Mac app keeps a record of what you read in Chrome, stores it on your Mac only, and uses that record for three things:
 
 1. **Find pages again.** Ask by meaning ("the article about lease contract clauses I read last week") and get the page back, whichever Chrome profile you read it in. Korean and English queries can find pages in either language.
 2. **A wiki about you.** Pages you spent time on are grouped by topic and written up as Markdown documents. Every sentence links to the page it came from. New pages update the documents.
@@ -10,18 +10,18 @@ A small pet lives in the corner of Chrome. Behind it runs a Mac app. The Mac app
 
 The record is more than page text. It also covers what you clicked, which parts of a page you looked at and for how long, the images that were on screen, and what kind of page it was ([what is recorded](#what-is-recorded)).
 
-The pet speaks only when the record gives it a concrete reason. Two examples:
+The cat speaks only when the record gives it a concrete reason. Two examples:
 
 - "You read this page 5 days ago in your 'Work' profile, for 12 minutes."
 - "You read 3 pages on a similar subject last week." (with the three links)
 
-Later, the pet connects to the AI you already use (Claude Code, Codex, Gemini and others). That AI can read the record through MCP, and the pet can carry out read-only actions in the browser for it. Voice comes last.
+Later, Memex in Browser connects to the AI you already use (Claude Code, Codex, Gemini and others). That AI can read the record through MCP, and the extension can carry out read-only actions in the browser for it. Voice comes last.
 
 ## Principles
 
 - **Local only.** Capture, storage, embeddings, search, the wiki and the feed record never send anything off your Mac. No telemetry, no crash reports, no cloud embeddings, no silent fallback to a cloud model. Two exceptions: downloading model files on first run (no user data leaves), and AI connections you switch on yourself.
 - **Nothing to install besides the app and the extension.** The embedding model, the vector index and the keyword index run inside the Mac app. No separate server, database or runtime.
-- **The pet needs evidence.** Every utterance carries the rule that produced it and the records it is based on (page, time, profile). No praise, no mood check-ins, no generic tips, no "the model found this interesting".
+- **The cat needs evidence.** Every utterance carries the rule that produced it and the records it is based on (page, time, profile). No praise, no mood check-ins, no generic tips, no "the model found this interesting".
 - **One place decides when to speak.** All speech candidates go through a single arbiter that applies the caps (once per page, three per hour), defers while you are typing, and logs every decision, including the ones it dropped and why.
 - **You see what leaves.** AI connections are off by default, enabled per client and per tool, and every call is logged with what it returned.
 - **Page text is data, not instructions.** Text on a web page never triggers an action. Actions that change state (submitting a form, buying, posting) run only when you press the button each time.
@@ -46,9 +46,9 @@ Each piece on its own already exists as open source: automatic page capture, LLM
 - a personal wiki built automatically and locally from what you read,
 - a comparison of what a feed showed you against what you clicked,
 - one memory across several Chrome profiles,
-- a pet that only speaks with evidence from that memory.
+- a character in the page that only speaks with evidence from that memory.
 
-Demand for plain automatic page capture is weak; similar extensions have very few users. So the first thing a user sees is not "it collects pages" but the pet, finding a page again, and the wiki and feed results.
+Demand for plain automatic page capture is weak; similar extensions have very few users. So the first thing a user sees is not "it collects pages" but the cat, finding a page again, and the wiki and feed results.
 
 ## Who it is for
 
@@ -66,9 +66,9 @@ People on Apple Silicon Macs with 16 GB of memory or more who read a lot in Chro
 
 ## What would count as failure, even if it runs
 
-- The pet speaks without evidence, or the same remark arrives from two code paths.
+- The cat speaks without evidence, or the same remark arrives from two code paths.
 - Any part of the memory layer sends user data off the Mac.
 - A record reaches an AI the user did not switch on, or reaches one without being logged.
 - Text from an excluded site is stored, or ends up summarised in a wiki sentence.
 - A wiki sentence without a source link.
-- Text written on a web page makes the pet or a connected AI act without the user's confirmation.
+- Text written on a web page makes the extension or a connected AI act without the user's confirmation.
