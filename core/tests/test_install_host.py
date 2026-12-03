@@ -670,3 +670,62 @@ def test_a_relay_json_of_an_unexpected_shape_changes_nothing(tmp_path, monkeypat
     assert {p: (os.lstat(p).st_ino, os.readlink(p) if p.is_symlink() else p.read_bytes()) for p in files} == before
     assert not (b / f"{HOST_NAME}.json").exists()
     assert sorted(p.name for p in h.iterdir()) == ["bin", "relay.json"]
+
+
+def _bad_journals(h: Path, a: Path, work: Path) -> dict[str, object]:
+    wrapper, manifest = str(h / "bin" / "mib-relay"), str(a / f"{HOST_NAME}.json")
+    return {
+        "a relative target": {"files": [["victim.txt", None]], "relay": None},
+        "a target this install does not write": {"files": [[str(work / "victim.txt"), None]], "relay": None},
+        "an original set aside in another folder": {"files": [[wrapper, str(work / ".mib-relay.0123456789ab.orig")]],
+                                                   "relay": None},
+        "an original set aside under another name": {"files": [[manifest, str(work / "victim.txt")]],
+                                                     "relay": None},
+        "an entry of three": {"files": [[manifest, None, None]], "relay": None},
+        "files is an object": {"files": {manifest: None}, "relay": None},
+        "relay is not text": {"files": [], "relay": 7},
+        "an unknown key": {"files": [], "relay": None, "extra": True},
+        "not an object": [],
+    }
+
+
+_BAD_JOURNAL_NAMES = list(_bad_journals(Path("/h"), Path("/a"), Path("/w")))
+
+
+@pytest.mark.parametrize("damage", _BAD_JOURNAL_NAMES)
+@pytest.mark.parametrize("action", ["install", "uninstall"])
+def test_a_journal_of_an_unexpected_shape_changes_nothing(tmp_path, monkeypatch, capsys, damage, action):
+    h, a, work = tmp_path / "h", tmp_path / "nm-a", tmp_path / "work"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    assert ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]",
+                    "--extra-dir", str(a)]) == 0
+    work.mkdir()
+    (work / "victim.txt").write_text("not ours\n")
+    (work / ".mib-relay.0123456789ab.orig").write_text("not ours either\n")
+    monkeypatch.chdir(work)  # where a relative path in the journal would land
+    journal = h / "install.journal"
+    journal.write_text(json.dumps(_bad_journals(h, a, work)[damage]))
+    paths = [h / "relay.json", h / "bin" / "mib-relay", a / f"{HOST_NAME}.json", journal, *work.iterdir()]
+    before = _snapshot(*paths)
+    capsys.readouterr()
+    if action == "install":
+        rc = ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]",
+                      "--extra-dir", str(a)])
+    else:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(a)])
+    err = capsys.readouterr().err
+    assert rc == 1, err
+    assert str(journal) in err and "nothing was changed" in err
+    assert _snapshot(*paths) == before
+    assert sorted(p.name for p in work.iterdir()) == [".mib-relay.0123456789ab.orig", "victim.txt"]
+
+
+def test_an_entry_outside_this_install_is_never_recorded(tmp_path):
+    h = tmp_path / "h"
+    (h / "bin").mkdir(parents=True)
+    undo = ih._Undo(h / "install.journal")
+    with pytest.raises(ih.UnexpectedFile, match="install.journal"):
+        undo.write(Path("victim.txt"), "x", 0o600)
+    with pytest.raises(ih.UnexpectedFile, match="install.journal"):
+        undo.write(tmp_path / "victim.txt", "x", 0o600)
+    assert not (h / "install.journal").exists() and not (tmp_path / "victim.txt").exists()

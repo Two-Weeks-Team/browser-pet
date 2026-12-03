@@ -113,6 +113,42 @@ class RestoreError(OSError):
     """A failed install could not put every file back; the message names each one and where its original is."""
 
 
+def _entry_problem(h: Path, target: object, aside: object) -> str | None:
+    """Why [target, aside] is not a journal entry this install could have made, or None when it is. The
+    target is an absolute path to this data folder's wrapper or relay.json, or to a manifest (by its
+    name); the original is set aside in the same folder, under the name _Undo.write gives it."""
+    if not isinstance(target, str) or not os.path.isabs(target):
+        return f"{target!r} is not an absolute path"
+    name = os.path.basename(target)
+    if target not in (str(_wrapper(h)), str(Path(h) / "relay.json")) and name != f"{HOST_NAME}.json":
+        return f"{target} is not a file this install writes"
+    if aside is None:
+        return None
+    if not isinstance(aside, str) or os.path.dirname(aside) != os.path.dirname(target) \
+            or not re.fullmatch(rf"\.{re.escape(name)}\.[0-9a-f]{{12}}\.orig", os.path.basename(aside)):
+        return f"{aside!r} is not where this install sets aside the original of {target}"
+    return None
+
+
+def _journal_entries(journal: Path, data: object) -> tuple[list[tuple[Path, Path | None]], str | None]:
+    """The entries and the relay.json text of a journal in exactly the shape _Undo writes; anything else
+    raises UnexpectedFile."""
+    def bad(why: str) -> UnexpectedFile:
+        return UnexpectedFile(journal, f"the record of an interrupted install: {why}")
+
+    if not isinstance(data, dict) or set(data) != {"files", "relay"}:
+        raise bad('not an object with exactly "files" and "relay"')
+    if data["relay"] is not None and not isinstance(data["relay"], str):
+        raise bad("relay is not text")
+    if not isinstance(data["files"], list) or not all(isinstance(e, list) and len(e) == 2 for e in data["files"]):
+        raise bad("files is not a list of [path, original] pairs")
+    for target, aside in data["files"]:
+        why = _entry_problem(journal.parent, target, aside)
+        if why is not None:
+            raise bad(why)
+    return [(Path(t), None if a is None else Path(a)) for t, a in data["files"]], data["relay"]
+
+
 class _Undo:
     """Moves each manifest and the wrapper aside (renamed in its own folder) before this run writes it, so a
     failed install can rename the original itself back: a symlink stays a symlink, and mode and extended
@@ -130,12 +166,17 @@ class _Undo:
 
     def _record(self) -> None:
         files = [[str(p), None if a is None else str(a)] for p, a in self._aside.items()]
-        _write(self._journal, json.dumps({"files": files, "relay": self._relay}) + "\n", 0o600)
+        data = {"files": files, "relay": self._relay}
+        _journal_entries(self._journal, data)  # the next run must be able to read back what is recorded
+        _write(self._journal, json.dumps(data) + "\n", 0o600)
 
     def write(self, path: Path, text: str, mode: int) -> None:
         first = path not in self._aside
         if first:
             aside = path.parent / f".{path.name}.{secrets.token_hex(6)}.orig" if os.path.lexists(path) else None
+            why = _entry_problem(self._journal.parent, str(path), None if aside is None else str(aside))
+            if why is not None:  # before it is kept: a failed install puts back (removes) what it kept
+                raise UnexpectedFile(self._journal, f"not recorded: {why}")
             self._aside[path] = aside
             self._record()  # before anything is moved or written
             if aside is not None:
@@ -199,24 +240,20 @@ class _Undo:
         self._journal.unlink(missing_ok=True)
 
 
-def _recover(h: Path, report: Callable[[str], None] | None) -> None:
-    """Finish what a killed install left: put its files back, or, when it had already written relay.json,
-    remove the originals it set aside. Raises without changing anything when the journal cannot be read."""
+def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | None) -> None:
+    """Finish what a killed install left: put its files back, or, when it had already written relay.json
+    (relay_now, the text there now, is what it recorded), remove the originals it set aside. A journal that
+    is there but cannot be read, or is not in the shape _Undo writes, raises UnexpectedFile and is kept."""
     journal = h / JOURNAL
+    if not os.path.lexists(journal):
+        return
     try:
         data = json.loads(journal.read_text(encoding="utf-8"))
-        files = [(Path(p), None if a is None else Path(a)) for p, a in data["files"]]
-        relay_text = data.get("relay")
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise OSError(f"could not read {journal}, the record of an interrupted install ({e}); "
-                      "nothing was changed") from e
+    except (OSError, ValueError) as e:
+        raise UnexpectedFile(journal, f"the record of an interrupted install could not be read: {e}") from e
+    files, relay_text = _journal_entries(journal, data)
     say = report or (lambda _: None)
-    try:
-        done = relay_text is not None and (h / "relay.json").read_text(encoding="utf-8") == relay_text
-    except OSError:
-        done = False
+    done = relay_text is not None and relay_now == relay_text
     problems = []
     for path, aside in reversed(files):
         try:
@@ -268,7 +305,7 @@ def install_host(
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _holding(h):  # one install or uninstall of a data folder at a time
         config = _read_config(h)  # before anything is changed, recovery included
-        _recover(h, on_recovered)
+        _recover(h, on_recovered, config[0] if config is not None else None)
         recorded = config[1]["manifests"] if config is not None else []
         wrapper = _wrapper(h)
         wrapper.parent.mkdir(mode=0o700, exist_ok=True)
@@ -383,7 +420,7 @@ def uninstall_host(
     with _holding(h) if h.is_dir() else contextlib.nullcontext():
         found = _read_config(h)  # before anything is changed, recovery included
         if h.is_dir():
-            _recover(h, on_recovered)  # an install killed part way is put back first
+            _recover(h, on_recovered, found[0] if found is not None else None)  # a killed install is put back first
         config = found[1] if found is not None else {"launch": [], "manifests": []}  # no relay.json: no record
         removed = []
         for d in _manifest_dirs(browsers, extra_dirs):
