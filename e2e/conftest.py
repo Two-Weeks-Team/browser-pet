@@ -240,12 +240,15 @@ def _close_quietly(ctx: BrowserContext) -> None:
 
 
 def _keep_logs_and_uninstall(e: Env, browsers, extra) -> None:
-    relay_log = e.h / "logs" / "relay.log"
-    if relay_log.exists():
-        shutil.copy(relay_log, ARTIFACTS / "relay.log")
-    (ARTIFACTS / "nm_paths.json").write_text(json.dumps({"mode": NM_MODE, "paths": [str(p) for p in e.nm_paths]},
-                                                        indent=2))
-    uninstall_host(h=e.h, browsers=browsers, extra_dirs=extra)
+    try:
+        relay_log = e.h / "logs" / "relay.log"
+        if relay_log.exists():
+            shutil.copy(relay_log, ARTIFACTS / "relay.log")
+        (ARTIFACTS / "nm_paths.json").write_text(
+            json.dumps({"mode": NM_MODE, "paths": [str(p) for p in e.nm_paths]}, indent=2))
+    finally:
+        # The test manifests must go even when keeping the logs failed (a full disk, say).
+        uninstall_host(h=e.h, browsers=browsers, extra_dirs=extra)
 
 
 @pytest.fixture(scope="session")

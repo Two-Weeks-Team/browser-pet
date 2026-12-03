@@ -33,3 +33,13 @@ def test_a_core_that_never_gets_ready_is_stopped(monkeypatch, tmp_path):
             if p.poll() is None:
                 p.kill()
             p.wait(5)
+
+
+def test_the_host_is_uninstalled_even_when_keeping_the_logs_fails(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(conftest, "ARTIFACTS", tmp_path / "missing" / "artifacts")  # every write here fails
+    monkeypatch.setattr(conftest, "uninstall_host", lambda **kw: calls.append(kw))
+    e = conftest.Env(h=tmp_path, ext_id="a" * 32, base_url="http://127.0.0.1:1")
+    with pytest.raises(OSError):
+        conftest._keep_logs_and_uninstall(e, ("chromium",), [])
+    assert calls == [{"h": tmp_path, "browsers": ("chromium",), "extra_dirs": []}]
