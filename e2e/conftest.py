@@ -5,6 +5,7 @@ Nothing here touches a real Chrome profile: every profile is a fresh user-data-d
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -25,7 +26,7 @@ from playwright.sync_api import BrowserContext, Page, sync_playwright
 
 from memex_in_browser.cli import CoreUnavailable, request
 from memex_in_browser.extid import extension_id
-from memex_in_browser.install_host import install_host, uninstall_host
+from memex_in_browser.install_host import BROWSER_DIRS, HOST_NAME, install_host, uninstall_host
 from memex_in_browser.paths import db_path, socket_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,30 +144,69 @@ def shown_at(env: Env, utterance_id: int):
     return r[0][0] if r else None
 
 
+def _refuse_existing_manifests(browsers) -> None:
+    """Browser-folder modes write into ~/Library: never replace a manifest that is already there."""
+    found = [Path(os.path.expanduser(BROWSER_DIRS[b])) / f"{HOST_NAME}.json" for b in browsers]
+    found = [str(f) for f in found if f.exists()]
+    if found:
+        pytest.exit(f"MIB_E2E_NM={NM_MODE}: a native messaging manifest already exists and would be replaced: "
+                    f"{', '.join(found)}. Remove it first or use the default user-data mode.", returncode=2)
+
+
+def _stop_core(e: Env) -> None:
+    if e.core and e.core.poll() is None:
+        e.core.send_signal(signal.SIGTERM)
+        e.core.wait(10)
+
+
+def _close_quietly(ctx: BrowserContext) -> None:
+    try:
+        ctx.close()
+    except Exception:
+        pass
+
+
+def _keep_logs_and_uninstall(e: Env, browsers, extra) -> None:
+    relay_log = e.h / "logs" / "relay.log"
+    if relay_log.exists():
+        shutil.copy(relay_log, ARTIFACTS / "relay.log")
+    (ARTIFACTS / "nm_paths.json").write_text(json.dumps({"mode": NM_MODE, "paths": [str(p) for p in e.nm_paths]},
+                                                        indent=2))
+    uninstall_host(h=e.h, browsers=browsers, extra_dirs=extra)
+
+
 @pytest.fixture(scope="session")
 def env():
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    for stale in ("relay.log", "nm_paths.json"):
-        (ARTIFACTS / stale).unlink(missing_ok=True)
-    h = Path(tempfile.mkdtemp(prefix="mib-e2e-", dir="/tmp"))
-    ext_id = extension_id(json.loads((EXT / "manifest.json").read_text())["key"])
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _PageHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    e = Env(h=h, ext_id=ext_id, base_url=f"http://127.0.0.1:{server.server_address[1]}")
-    e.core_log = ARTIFACTS / "core.log"
-    e.core_log.write_bytes(b"")
-    e.core = start_core(h, e.core_log)
+    # Every resource registers its cleanup as soon as it exists, so a failure while setting up
+    # (installing the host, starting Playwright, launching a profile) still stops and removes it.
+    with contextlib.ExitStack() as cleanup:
+        ARTIFACTS.mkdir(parents=True, exist_ok=True)
+        for stale in ("relay.log", "nm_paths.json"):
+            (ARTIFACTS / stale).unlink(missing_ok=True)
+        h = Path(tempfile.mkdtemp(prefix="mib-e2e-", dir="/tmp"))
+        cleanup.callback(shutil.rmtree, h, ignore_errors=True)
+        ext_id = extension_id(json.loads((EXT / "manifest.json").read_text())["key"])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _PageHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cleanup.callback(server.shutdown)
+        e = Env(h=h, ext_id=ext_id, base_url=f"http://127.0.0.1:{server.server_address[1]}")
+        e.core_log = ARTIFACTS / "core.log"
+        e.core_log.write_bytes(b"")
+        e.core = start_core(h, e.core_log)
+        cleanup.callback(_stop_core, e)
 
-    for name in PROFILES:
-        e.user_data[name] = h / f"profile-{name}"
-        e.user_data[name].mkdir()
-    browsers = ("chromium", "chrome-for-testing") if NM_MODE in ("both", "browser") else ()
-    extra = [e.user_data[n] / "NativeMessagingHosts" for n in PROFILES] if NM_MODE in ("both", "user-data") else []
-    e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
-                              extra_dirs=extra, launch=())
+        for name in PROFILES:
+            e.user_data[name] = h / f"profile-{name}"
+            e.user_data[name].mkdir()
+        browsers = ("chromium", "chrome-for-testing") if NM_MODE in ("both", "browser") else ()
+        extra = [e.user_data[n] / "NativeMessagingHosts" for n in PROFILES] if NM_MODE in ("both", "user-data") else []
+        _refuse_existing_manifests(browsers)
+        cleanup.callback(_keep_logs_and_uninstall, e, browsers, extra)
+        e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
+                                  extra_dirs=extra, launch=())
 
-    pw = sync_playwright().start()
-    try:
+        pw = sync_playwright().start()
+        cleanup.callback(pw.stop)
         for name in PROFILES:
             ctx = pw.chromium.launch_persistent_context(
                 str(e.user_data[name]),
@@ -174,6 +214,7 @@ def env():
                 headless=HEADLESS,
                 args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"],
             )
+            cleanup.callback(_close_quietly, ctx)
             e.contexts[name] = ctx
             sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker", timeout=15000)
             assert sw.evaluate("chrome.runtime.id") == ext_id, "extension id is not fixed by the manifest key"
@@ -181,21 +222,3 @@ def env():
             assert pid
             e.profile_ids[name] = pid
         yield e
-    finally:
-        for ctx in e.contexts.values():
-            try:
-                ctx.close()
-            except Exception:
-                pass
-        pw.stop()
-        server.shutdown()
-        if e.core and e.core.poll() is None:
-            e.core.send_signal(signal.SIGTERM)
-            e.core.wait(10)
-        relay_log = h / "logs" / "relay.log"
-        if relay_log.exists():
-            shutil.copy(relay_log, ARTIFACTS / "relay.log")
-        (ARTIFACTS / "nm_paths.json").write_text(json.dumps({"mode": NM_MODE, "paths": [str(p) for p in e.nm_paths]},
-                                                            indent=2))
-        uninstall_host(h=h, browsers=browsers, extra_dirs=extra)
-        shutil.rmtree(h, ignore_errors=True)
