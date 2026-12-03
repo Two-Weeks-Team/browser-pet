@@ -68,6 +68,17 @@ class LogRow:
     links: tuple[Link, ...] = ()
 
 
+# Long text is cut when it is stored, so one row cannot fill the side panel's reply (1 MB per message).
+MAX_TEXT_CHARS = 2000
+MAX_LINK_TITLE_CHARS = 300
+
+
+def _cut(value: str | None, limit: int) -> str | None:
+    if value is None or len(value) <= limit:
+        return value
+    return value[: limit - 1] + "…"
+
+
 def _ts(t: datetime) -> str:
     if t.tzinfo is None:
         raise ValueError("timestamps must be time-zone aware")
@@ -141,8 +152,9 @@ class Store:
                 evidence_key(rule, key_parts),
                 str(outcome),
                 reason,
-                text,
-                json.dumps([{"url": l.url, "title": l.title} for l in links], ensure_ascii=False),
+                _cut(text, MAX_TEXT_CHARS),
+                json.dumps([{"url": l.url, "title": _cut(l.title, MAX_LINK_TITLE_CHARS)} for l in links],
+                           ensure_ascii=False),
             ),
         )
         return int(cur.lastrowid)

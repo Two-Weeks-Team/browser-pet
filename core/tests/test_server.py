@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from memex_in_browser.paths import db_path, socket_path, soul_path
-from memex_in_browser.protocol import encode, read_frame
+from memex_in_browser.protocol import MAX_FROM_EXTENSION, encode, read_frame
 from memex_in_browser.server import serve
 from memex_in_browser.soul import default_soul_text
 
@@ -74,7 +74,7 @@ class Client:
         self.r, self.w = reader, writer
 
     async def send(self, msg):
-        self.w.write(encode(msg))
+        self.w.write(encode(msg, MAX_FROM_EXTENSION))  # what the core accepts; tests may send big frames
         await self.w.drain()
 
     async def recv(self, timeout=5.0):
@@ -662,4 +662,35 @@ async def test_get_log_stays_under_the_frame_limit_with_long_titles(core):
     reply = await a.recv_type("log")
     assert reply["req_id"] == "r1" and 1 <= len(reply["rows"]) <= 12
     assert len(json.dumps(reply, ensure_ascii=False).encode()) < 1_000_000
+    await a.close()
+
+
+async def test_get_log_skips_a_row_too_big_for_the_reply_and_keeps_the_rest(core):
+    first = await inject(core, revisit(page="https://a.example/first", ev="first"))
+    # Evidence IDs are logged as received, so a dropped row can still be huge.
+    huge = revisit(page="https://a.example/huge", ev="x" * 1_100_000)
+    huge["facts"] = {}
+    big = await inject(core, huge)
+    assert big["outcome"] == "drop"
+    last = await inject(core, revisit(page="https://a.example/last", ev="last"))
+    a = await ext(core, "p0")
+    await a.send({"type": "get_log", "limit": 50, "req_id": "r1"})
+    reply = await a.recv_type("log")
+    ids = [r["id"] for r in reply["rows"]]
+    assert ids == [last["utterance_id"], first["utterance_id"]]
+    assert reply["truncated"] is True
+    await a.close()
+
+
+async def test_get_log_with_a_long_title_returns_every_row(core):
+    first = await inject(core, revisit(page="https://a.example/first", ev="first"))
+    cand = revisit(page="https://a.example/long", ev="long")
+    cand["facts"]["title"] = "가" * 950_000
+    long = await inject(core, cand)
+    assert long["outcome"] == "bubble"
+    a = await ext(core, "p0")
+    await a.send({"type": "get_log", "limit": 50})
+    reply = await a.recv_type("log")
+    assert [r["id"] for r in reply["rows"]] == [long["utterance_id"], first["utterance_id"]]
+    assert "truncated" not in reply
     await a.close()

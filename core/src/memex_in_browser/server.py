@@ -410,10 +410,11 @@ class Core:
             rows, size, truncated = [], 0, False
             for r in self.store.recent_log(conn.profile_id, limit):  # newest first
                 row = _row_json(r)
-                size += len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 1
-                if size > LOG_REPLY_BUDGET:  # long titles must not push the reply past one frame
+                row_size = len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 1
+                if size + row_size > LOG_REPLY_BUDGET:  # a row that does not fit is left out, the rest go
                     truncated = True
-                    break
+                    continue
+                size += row_size
                 rows.append(row)
             reply = {"type": "log", "rows": rows}
             if truncated:

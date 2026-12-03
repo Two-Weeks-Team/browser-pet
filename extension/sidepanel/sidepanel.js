@@ -1,5 +1,6 @@
 import { bubbleModel } from "../lib/bubble.js";
 import { createNameSync } from "../lib/name_sync.js";
+import { logNotice } from "../lib/log_notice.js";
 
 const RULE_NAMES = {
   revisit: "다시 방문",
@@ -92,8 +93,9 @@ async function refreshLog() {
     return li;
   });
   list.replaceChildren(...items);
-  $("log-empty").hidden = items.length > 0;
-  $("log-empty").textContent = "아직 기록이 없어요.";
+  const notice = logNotice({ count: items.length, truncated: reply.truncated === true });
+  $("log-empty").hidden = notice.hidden;
+  $("log-empty").textContent = notice.text;
 }
 
 async function refreshHidden() {

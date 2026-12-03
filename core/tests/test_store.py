@@ -77,6 +77,19 @@ def test_dots_do_not_count_toward_the_hourly_cap(store):
     assert store.bubbles_since("p", T0 - timedelta(hours=1)) == 1
 
 
+def test_long_text_fields_are_cut_when_stored(store):
+    from memex_in_browser.store import MAX_LINK_TITLE_CHARS, MAX_TEXT_CHARS
+
+    uid = log(store, text="가" * 950_000, links=[Link("https://a.example/", "나" * 950_000)])
+    row = next(r for r in store.recent_log("p", 10) if r.id == uid)
+    assert len(row.text) == MAX_TEXT_CHARS and row.text.endswith("…")
+    assert len(row.links[0].title) == MAX_LINK_TITLE_CHARS and row.links[0].title.endswith("…")
+    short = log(store, text="짧은 글", links=[Link("https://a.example/s", "짧은 제목")], evidence_ids=["s"],
+                page_url="https://a.example/s")
+    row = next(r for r in store.recent_log("p", 10) if r.id == short)
+    assert (row.text, row.links[0].title) == ("짧은 글", "짧은 제목")
+
+
 def test_seen_by_evidence_key(store):
     log(store, evidence_ids=["b", "a"], outcome="dot")
     assert store.seen("revisit", evidence_key("revisit", ["a", "b"]), T0 - timedelta(hours=24))
