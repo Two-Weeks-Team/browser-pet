@@ -16,7 +16,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 320 passed |
+| `.venv/bin/pytest core/tests -q` | 324 passed |
 | `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
@@ -244,6 +244,8 @@ The review of `32e0c08` found normal install, reinstall and uninstall fast (abou
 | E2 (Minor) | Recovery passed its checks, then waited for a manifest folder's lock only at that step; a lock held past the wait failed that step alone, so the wrapper was put back while the new manifest stayed | Recovery takes the lock on every manifest folder a removal or put-back needs before it plans anything, in the order of the folders' real paths, and holds them to the end. A lock not taken in time raises `RestoreError` before anything is changed, with the journal kept (CLI exit 1) | `test_a_recovery_that_cannot_take_a_folders_lock_changes_nothing` (only the folder of the manifest to put back is held elsewhere; × install/uninstall; the next run puts everything back) | exit 1 after 10 s with the wrapper put back and the new manifest left → exit 1 with nothing put back; the next run restores all |
 | M1 scope (Minor) | `install_host.py` (716 lines) is more than installing a host for two browsers needs, and its recovery plans and then acts on the same file state twice, which is how E2 came about | Not refactored in this pull request: recorded as issue #3, "Simplify install_host.py" (milestone M2a) | — | — |
 
+The final review of `70c2cf8` found E1 and E2 fixed and two Minor issues, both fixed: a `relay.json` that is not UTF-8 again fails with its path and the reason (exit 1) instead of a traceback (`test_a_relay_json_of_an_unexpected_shape_changes_nothing` and `test_a_journal_of_an_unexpected_shape_changes_nothing` with the byte `FF`, for install and uninstall), and the wait for a manifest folder's lock is explained with both holders under Known limitations.
+
 From this review on, a CodeRabbit finding is fixed here only when normal use, one forced kill, or one unexpected file state causes it. Findings that need several data folders using each other's folders, or several faults at once, are answered as out of M1's scope and moved to issue #3.
 
 ## Owner checks in a real Chrome
@@ -302,4 +304,8 @@ Each of these was decided while building and is recorded with what it costs if i
   - After a kill between recording the name and the rename, a file later created under that name would be taken for the original.
 
   Either needs some process to create a file with exactly that hidden name (`.<name>.<12 hex>.orig`, drawn at random) in that moment, or, for the second, before the next run's recovery. Closing the first gap would take an exclusive hard link, which does not keep a symlink as a symlink and is not available on every file system.
-- An install, rollback, recovery or uninstall that waits more than 10 s for a manifest folder gives up (exit 1). A recovery takes every lock it needs first, so it then changes nothing and keeps the journal. An install ends as after any other write error: rolled back if it had not written a manifest yet, otherwise with the manifests it wrote kept and recorded in `relay.json`. Other runs hold a manifest folder only for one write or one check and removal, so a long wait means the folder is another install's data folder, held for that whole install, and that install may be waiting for this one. Run it again once the other has finished.
+- An install, rollback, recovery or uninstall that waits more than 10 s for a manifest folder gives up (exit 1). A recovery takes every lock it needs first, so it then changes nothing and keeps the journal. An install ends as after any other write error: rolled back if it had not written a manifest yet, otherwise with the manifests it wrote kept and recorded in `relay.json`. Other runs usually hold a manifest folder only for one write or one check and removal. A long wait comes from one of two holders:
+  - The folder is another install's data folder, held for that whole install, and that install may be waiting for this one.
+  - Another run is recovering an interrupted install and holds the lock on every manifest folder its recovery needs until the recovery ends. An install into one of those folders can then wait and exit 1.
+
+  Either way, run it again once the other has finished.
