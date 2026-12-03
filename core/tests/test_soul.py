@@ -115,3 +115,19 @@ def test_template_read_as_date_is_soul_error():
     end = text.index("\n", start)
     with pytest.raises(SoulError):
         parse_soul(text[:start] + "    template: 2026-12-01" + text[end:])
+
+
+@pytest.mark.parametrize("old,new,allowed", [
+    ("max_per_hour: 3", "max_per_hour: 4", "0-3"),
+    ("max_per_hour: 3", "max_per_hour: 100", "0-3"),
+    ("max_per_page: 1", "max_per_page: 2", "1"),
+])
+def test_caps_can_only_be_lowered(old, new, allowed):
+    with pytest.raises(SoulError) as e:
+        parse_soul(DEFAULT_TEXT.replace(old, new))
+    assert allowed in str(e.value)
+
+
+@pytest.mark.parametrize("hour", [0, 1, 2, 3])
+def test_hourly_cap_within_range_accepted(hour):
+    assert parse_soul(DEFAULT_TEXT.replace("max_per_hour: 3", f"max_per_hour: {hour}")).max_per_hour == hour

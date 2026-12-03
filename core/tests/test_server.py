@@ -462,3 +462,11 @@ async def test_reload_updates_last_valid_copy(core):
     soul_path(core).write_text(text, encoding="utf-8")
     await _wait_status(core, lambda s: s["soul_name"] == "밤")
     assert last_good_soul_path(core).read_text(encoding="utf-8") == text
+
+
+async def test_raising_hourly_cap_is_rejected_and_cap_stays_3(core):
+    soul_path(core).write_text(default_soul_text().replace("max_per_hour: 3", "max_per_hour: 4"), encoding="utf-8")
+    st = await _wait_status(core, lambda s: s["soul_error"] is not None)
+    assert "0-3" in st["soul_error"]
+    outs = [(await inject(core, revisit(page=f"https://a.example/cap{i}", ev=f"cap{i}")))["outcome"] for i in range(5)]
+    assert outs == ["bubble"] * 3 + ["dot"] * 2

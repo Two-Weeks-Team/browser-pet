@@ -75,12 +75,17 @@ def _check_template(rule: str, template: Any) -> str:
     return template
 
 
-def _int(data: Mapping[str, Any], key: str, minimum: int) -> int:
+# soul.md may lower the speech caps, never raise them above the product's limits.
+MAX_PER_PAGE_RANGE = (1, 1)
+MAX_PER_HOUR_RANGE = (0, 3)
+
+
+def _int(data: Mapping[str, Any], key: str, allowed: tuple[int, int]) -> int:
     value = data.get(key)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise SoulError(f"{key}: must be an integer")
-    if value < minimum:
-        raise SoulError(f"{key}: must be at least {minimum}")
+    low, high = allowed
+    shown = str(low) if low == high else f"{low}-{high}"
+    if type(value) is not int or not low <= value <= high:
+        raise SoulError(f"{key}: must be a whole number in {shown}, got {value!r}")
     return value
 
 
@@ -114,8 +119,8 @@ def _parse(text: str) -> Soul:
     speech = data.get("speech", "")
     if not isinstance(speech, str):
         raise SoulError("speech: must be text")
-    max_per_page = _int(data, "max_per_page", 1)
-    max_per_hour = _int(data, "max_per_hour", 0)
+    max_per_page = _int(data, "max_per_page", MAX_PER_PAGE_RANGE)
+    max_per_hour = _int(data, "max_per_hour", MAX_PER_HOUR_RANGE)
     quiet = data.get("quiet_sites") or []
     if not isinstance(quiet, list) or not all(isinstance(q, str) and q.strip() for q in quiet):
         raise SoulError("quiet_sites: must be a list of host names")
