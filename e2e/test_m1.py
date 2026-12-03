@@ -261,10 +261,22 @@ def test_core_restart_reconnects(env):
     env.core = start_core(env.h, env.core_log)
     assert wait(lambda: connected(env) == ids, 35), status(env)
     (ARTIFACTS / "restart.json").write_text(json.dumps({"seconds_to_reconnect": time.monotonic() - t0}))
-    # After reconnecting, speech reaches an open tab again.
+    # Use up B's three bubbles this hour here (pages with no tab), so the same path runs whether this test
+    # runs alone or after the others: the candidate below is a dot, pressing the cat opens it.
+    for i in range(4):
+        fill = inject(env, rule="revisit", profile="B", page=env.page_url(f"restart-fill-{i}"),
+                      evidence_ids=[f"restart-fill-{i}"], facts=revisit_facts())
+        if fill["outcome"] == "dot":
+            break
+    assert fill["outcome"] == "dot", fill
+    # After reconnecting, speech reaches an open tab again: the dot is drawn and opens when pressed.
     page = env.open("B", "after-restart")
+    page.bring_to_front()
     time.sleep(1.0)
     d = inject(env, rule="wiki_updated", profile="B", page=env.page_url("after-restart"),
-               evidence_ids=["topic-1"], facts={"topic": "시험 주제", "topic_id": "topic-1"})
-    assert d["outcome"] == "dot"  # B already used its three bubbles this hour in test_c4
+               evidence_ids=["topic-restart"], facts={"topic": "시험 주제", "topic_id": "topic-restart"})
+    assert d["outcome"] == "dot", d
+    vp = page.viewport_size
+    page.mouse.click(vp["width"] - 16 - 33, vp["height"] - 16 - 33)
+    assert wait(lambda: shown_at(env, d["utterance_id"]), 3), "speech did not reach the tab after the restart"
     page.close()
