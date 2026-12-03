@@ -101,6 +101,14 @@ def _holding(h: Path):
 JOURNAL = "install.journal"  # in the data folder while an install has files set aside or written
 
 
+class UnexpectedFile(OSError):
+    """relay.json or install.journal is there but not in the shape this module writes. Nothing is changed:
+    the only states taken as normal are "no such file" and "a file that matches the schema"."""
+
+    def __init__(self, path: Path, why: str) -> None:
+        super().__init__(f"{path} is not as expected ({why}); nothing was changed")
+
+
 class RestoreError(OSError):
     """A failed install could not put every file back; the message names each one and where its original is."""
 
@@ -249,8 +257,8 @@ def install_host(
     When no manifest can be written, or relay.json cannot be, every file this run wrote is put back as it
     was (new manifests removed) and the error is raised. When some manifests are written and a later
     folder fails, those are kept and recorded in relay.json, and the error is raised. A relay.json that is
-    there but cannot be read or parsed fails the install before anything is changed: its record of the
-    manifests that use the wrapper would be lost."""
+    there but not of the expected shape (see _read_config) fails the install with UnexpectedFile before
+    anything is changed: its record of the manifests that use the wrapper would be lost."""
     if not _ID.fullmatch(extension_id):
         raise ValueError(f"not a Chrome extension id: {extension_id!r}")
     for b in browsers:
@@ -259,8 +267,9 @@ def install_host(
     h = Path(h).absolute()
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _holding(h):  # one install or uninstall of a data folder at a time
+        config = _read_config(h)  # before anything is changed, recovery included
         _recover(h, on_recovered)
-        recorded = _recorded_manifests(h)
+        recorded = config[1]["manifests"] if config is not None else []
         wrapper = _wrapper(h)
         wrapper.parent.mkdir(mode=0o700, exist_ok=True)
         if launch is None:
@@ -311,20 +320,33 @@ def install_host(
         return written
 
 
-def _recorded_manifests(h: Path) -> list[str]:
-    """The manifests relay.json records; none when there is no relay.json. One that is there but cannot be
-    read or parsed raises, naming it."""
+def _read_config(h: Path) -> tuple[str, dict] | None:
+    """relay.json's text and contents, or None when there is none. Anything else that is not exactly the
+    shape install writes ({"launch": [text, ...], "manifests": [absolute path, ...]}; an older relay.json
+    has no "manifests") raises UnexpectedFile: a link whose target is gone, a file that cannot be read or
+    parsed, a wrong type, an unknown key."""
     relay = Path(h) / "relay.json"
+    if not os.path.lexists(relay):
+        return None
     try:
-        data = json.loads(relay.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("not a JSON object")
-    except (FileNotFoundError, NotADirectoryError):
-        return []
+        text = relay.read_text(encoding="utf-8")
+        data = json.loads(text)
     except (OSError, ValueError) as e:
-        raise OSError(f"could not read {relay} ({e}); nothing was changed") from e
-    found = data.get("manifests")
-    return [m for m in found if isinstance(m, str)] if isinstance(found, list) else []
+        raise UnexpectedFile(relay, f"could not read it: {e}") from e
+    if not isinstance(data, dict):
+        raise UnexpectedFile(relay, "not a JSON object")
+    unknown = sorted(set(data) - {"launch", "manifests"})
+    if unknown:
+        raise UnexpectedFile(relay, f"unknown keys {unknown}")
+    if "launch" not in data:
+        raise UnexpectedFile(relay, "no launch")
+    launch = data["launch"]
+    if not isinstance(launch, list) or not all(isinstance(a, str) for a in launch):
+        raise UnexpectedFile(relay, "launch is not a list of text")
+    manifests = data["manifests"] if "manifests" in data else []  # an older relay.json has no record
+    if not isinstance(manifests, list) or not all(isinstance(m, str) and os.path.isabs(m) for m in manifests):
+        raise UnexpectedFile(relay, "manifests is not a list of absolute paths")
+    return text, {"launch": launch, "manifests": manifests}
 
 
 def _uses_wrapper(manifest: Path, wrapper: Path) -> bool | OSError:
@@ -352,24 +374,17 @@ def uninstall_host(
     """Remove the chosen manifests that point at this data folder's wrapper; remove the shared wrapper and
     relay.json only when none is left. A manifest that points elsewhere (another MIB_HOME) is kept and
     passed to on_kept. A manifest that cannot be read is kept and counts as still using the wrapper (it
-    may), and is passed to on_unreadable with the error. So is a relay.json that cannot be read or parsed:
-    with no record of which manifests use the wrapper, the wrapper and relay.json are left as they are."""
+    may), and is passed to on_unreadable with the error. A relay.json that is there but not of the expected
+    shape (see _read_config) raises UnexpectedFile before anything is changed."""
     unreadable: dict[Path, Exception] = {}
     h = Path(h).absolute()
     wrapper = _wrapper(h)
     relay = h / "relay.json"
     with _holding(h) if h.is_dir() else contextlib.nullcontext():
+        found = _read_config(h)  # before anything is changed, recovery included
         if h.is_dir():
             _recover(h, on_recovered)  # an install killed part way is put back first
-        try:
-            config = json.loads(relay.read_text(encoding="utf-8"))
-            if not isinstance(config, dict):
-                raise ValueError("not a JSON object")
-        except (FileNotFoundError, NotADirectoryError):
-            config = {}
-        except (OSError, ValueError) as e:
-            config = None
-            unreadable[relay] = e
+        config = found[1] if found is not None else {"launch": [], "manifests": []}  # no relay.json: no record
         removed = []
         for d in _manifest_dirs(browsers, extra_dirs):
             target = d / f"{HOST_NAME}.json"
@@ -388,10 +403,9 @@ def uninstall_host(
         # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
         # (an older relay.json has no record).
         known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]
-        recorded = config.get("manifests") if config is not None else None
-        recorded = [Path(m) for m in recorded if isinstance(m, str)] if isinstance(recorded, list) else []
+        recorded = [Path(m) for m in config["manifests"]]
         left = []
-        for m in sorted({*recorded, *known, *(u for u in unreadable if u != relay)}):
+        for m in sorted({*recorded, *known, *unreadable}):
             uses = _uses_wrapper(m, wrapper)
             if isinstance(uses, OSError):
                 unreadable.setdefault(m, uses)
@@ -400,10 +414,8 @@ def uninstall_host(
         if on_unreadable is not None:
             for m, e in unreadable.items():
                 on_unreadable(m, e)
-        if config is None:
-            return removed  # which manifests still use the wrapper is unknown: keep it and relay.json as they are
         if left:
-            _write(relay, json.dumps({"launch": config.get("launch", []), "manifests": left}, ensure_ascii=False)
+            _write(relay, json.dumps({"launch": config["launch"], "manifests": left}, ensure_ascii=False)
                    + "\n", 0o600)
             return removed
         for p in (wrapper, relay):

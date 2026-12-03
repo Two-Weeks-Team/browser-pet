@@ -192,7 +192,7 @@ def test_the_cli_says_which_manifest_it_could_not_read(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.parametrize("damage", ["unreadable", "not json"])
-def test_an_uninstall_leaves_a_relay_json_it_cannot_read_as_it_was(tmp_path, damage):
+def test_an_uninstall_over_a_relay_json_it_cannot_read_changes_nothing(tmp_path, damage):
     h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
     for d in (a, b):
         install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[d],
@@ -201,16 +201,16 @@ def test_an_uninstall_leaves_a_relay_json_it_cannot_read_as_it_was(tmp_path, dam
     if damage == "not json":
         relay.write_text('{"launch": ["/usr/bin/true"], "manif')
     before = relay.read_bytes()
-    problems = []
+    manifest = (a / f"{HOST_NAME}.json").read_bytes()
     if damage == "unreadable":
         relay.chmod(0)
     try:
-        removed = uninstall_host(h=h, browsers=(), extra_dirs=[a], on_unreadable=lambda p, e: problems.append(p))
+        with pytest.raises(ih.UnexpectedFile, match=str(relay)):
+            uninstall_host(h=h, browsers=(), extra_dirs=[a])
     finally:
         relay.chmod(0o600)
-    assert removed == [a / f"{HOST_NAME}.json"]
     assert relay.read_bytes() == before, "relay.json, with its launch command, was rewritten"
-    assert problems == [relay]
+    assert (a / f"{HOST_NAME}.json").read_bytes() == manifest, "a manifest was removed"
 
 def _cli(home: Path, mib_home: Path, cwd: Path, *args):
     env = dict(os.environ, HOME=str(home), MIB_HOME=str(mib_home))
@@ -634,3 +634,39 @@ def test_the_next_run_rolls_back_an_install_that_was_killed(tmp_path, monkeypatc
         assert not (b / f"{HOST_NAME}.json").exists()
     assert _snapshot(wrapper, old) == {k: before[k] for k in (wrapper, old)}
     assert json.loads(relay.read_text())["manifests"] == [str(old)]
+
+
+_BAD_RELAY = {
+    "dangling link": None,
+    "manifests is an object": {"launch": [], "manifests": {"/x/dev.memexinbrowser.relay.json": 1}},
+    "a manifest path is relative": {"launch": [], "manifests": ["nm/dev.memexinbrowser.relay.json"]},
+    "a manifest path is not text": {"launch": [], "manifests": [7]},
+    "launch is text": {"launch": "/usr/bin/true", "manifests": []},
+    "launch holds a number": {"launch": ["/usr/bin/true", 1], "manifests": []},
+    "no launch": {"manifests": []},
+    "an unknown key": {"launch": [], "manifests": [], "extra": True},
+}
+
+
+@pytest.mark.parametrize("damage", list(_BAD_RELAY))
+@pytest.mark.parametrize("action", ["install", "uninstall"])
+def test_a_relay_json_of_an_unexpected_shape_changes_nothing(tmp_path, monkeypatch, capsys, damage, action):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    args = ["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]", "--extra-dir"]
+    assert ih.main([*args, str(a)]) == 0
+    relay = h / "relay.json"
+    if damage == "dangling link":
+        relay.unlink()
+        relay.symlink_to(tmp_path / "gone.json")
+    else:
+        relay.write_text(json.dumps(_BAD_RELAY[damage]))
+    files = [relay, h / "bin" / "mib-relay", a / f"{HOST_NAME}.json"]
+    before = {p: (os.lstat(p).st_ino, os.readlink(p) if p.is_symlink() else p.read_bytes()) for p in files}
+    capsys.readouterr()
+    rc = ih.main([*args, str(b)] if action == "install" else ["uninstall", "--browser", "none", "--extra-dir", str(a)])
+    err = capsys.readouterr().err
+    assert rc == 1 and str(relay) in err, err
+    assert {p: (os.lstat(p).st_ino, os.readlink(p) if p.is_symlink() else p.read_bytes()) for p in files} == before
+    assert not (b / f"{HOST_NAME}.json").exists()
+    assert sorted(p.name for p in h.iterdir()) == ["bin", "relay.json"]
