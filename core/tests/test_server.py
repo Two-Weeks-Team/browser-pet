@@ -514,3 +514,12 @@ async def test_shutdown_does_not_wait_for_idle_clients(tmp_home, hello):
     done, _ = await asyncio.wait({task}, timeout=3)
     await c.close()
     assert task in done, "core shutdown waited for an idle client"
+
+
+@pytest.mark.parametrize("protocol", [True, 1.0, "1"])
+async def test_protocol_must_be_the_integer_1(core, protocol):
+    c = await connect(core)
+    await c.send({"type": "hello", "client": "cli", "protocol": protocol})
+    err = await c.recv_type("error")
+    assert err["code"] == "protocol_mismatch"
+    await c.close()

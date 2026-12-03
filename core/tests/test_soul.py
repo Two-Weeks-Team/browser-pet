@@ -131,3 +131,9 @@ def test_caps_can_only_be_lowered(old, new, allowed):
 @pytest.mark.parametrize("hour", [0, 1, 2, 3])
 def test_hourly_cap_within_range_accepted(hour):
     assert parse_soul(DEFAULT_TEXT.replace("max_per_hour: 3", f"max_per_hour: {hour}")).max_per_hour == hour
+
+
+@pytest.mark.parametrize("value", ["true", "1.0", '"1"'])
+def test_format_must_be_the_integer_1(value):
+    with pytest.raises(SoulError, match="format"):
+        parse_soul(DEFAULT_TEXT.replace("format: 1", f"format: {value}"))

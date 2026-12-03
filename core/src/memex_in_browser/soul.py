@@ -111,7 +111,7 @@ def _parse(text: str) -> Soul:
         raise SoulError(f"soul.md: front matter has a value YAML cannot read ({e}); quote text values") from e
     if not isinstance(data, dict):
         raise SoulError("soul.md: front matter must be a mapping of keys")
-    if data.get("format") != SOUL_FORMAT:
+    if type(data.get("format")) is not int or data.get("format") != SOUL_FORMAT:  # true == 1 in Python
         raise SoulError(f"format: unsupported value {data.get('format')!r}; this core reads format {SOUL_FORMAT}")
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():

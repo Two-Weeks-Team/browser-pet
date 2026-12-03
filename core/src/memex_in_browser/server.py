@@ -290,7 +290,7 @@ class Core:
                 if kind != "hello":
                     await self._error(conn, "hello_required", "the first message must be hello")
                     return
-                if msg.get("protocol") != PROTOCOL:
+                if type(msg.get("protocol")) is not int or msg.get("protocol") != PROTOCOL:  # true == 1 in Python
                     await self._error(
                         conn, "protocol_mismatch",
                         f"core speaks protocol {PROTOCOL}, client sent {msg.get('protocol')!r}",
