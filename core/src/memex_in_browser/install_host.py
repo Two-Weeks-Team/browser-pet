@@ -90,6 +90,7 @@ class _Undo:
 
     def __init__(self) -> None:
         self._aside: dict[Path, Path | None] = {}  # file -> its original set aside, None when it was new
+        self.stuck = False  # a file whose write failed is not back yet; restore() tries it again
 
     def write(self, path: Path, text: str, mode: int) -> None:
         first = path not in self._aside
@@ -97,13 +98,14 @@ class _Undo:
             self._aside[path] = self._move_aside(path)
         try:
             _write(path, text, mode)
-        except OSError as e:
+        except OSError:
             if first:  # put this one back now, so a partial install that keeps going does not lose it
                 try:
                     self._put_back(path, self._aside[path])
-                except OSError as back:
-                    raise RestoreError(self._problem(path, back)) from e
-                del self._aside[path]
+                except OSError:
+                    self.stuck = True  # kept in _aside: the final restore tries again and reports it then
+                else:
+                    del self._aside[path]
             raise
 
     @staticmethod
@@ -197,11 +199,9 @@ def install_host(
                 target = d / f"{HOST_NAME}.json"
                 undo.write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
                 written.append(target)
-        except RestoreError:
-            raise
         except OSError as e:
-            if not written:
-                raise  # nothing written: the install is put back as it was, relay.json untouched
+            if not written or undo.stuck:
+                raise  # nothing written, or a file not back yet: the whole install is put back as it was
             failed = e  # the manifests already written are kept and recorded below
         # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
         manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})

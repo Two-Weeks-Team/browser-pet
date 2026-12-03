@@ -314,11 +314,15 @@ def test_a_successful_install_leaves_no_set_aside_files(tmp_path):
     assert sorted(p.name for p in h.iterdir()) == ["bin", "relay.json"]
 
 
-def _block_putting_back(monkeypatch, blocked: Path):
+def _block_putting_back(monkeypatch, blocked: Path, times: int | None = None):
+    """Make renaming a set-aside original back to blocked fail: every time, or only the first times tries."""
     real = os.rename
+    left = [times]
 
     def rename(src, dst):
-        if Path(dst) == blocked and Path(src).name.startswith("." + blocked.name + "."):
+        if Path(dst) == blocked and Path(src).name.startswith("." + blocked.name + ".") and left[0] != 0:
+            if left[0] is not None:
+                left[0] -= 1
             raise PermissionError(13, "blocked for the test", str(dst))
         return real(src, dst)
 
@@ -339,6 +343,23 @@ def test_a_rollback_that_cannot_put_a_file_back_says_which_and_where_the_origina
     assert str(manifest) in msg
     [aside] = [p for p in a.iterdir() if p.name != manifest.name]
     assert str(aside) in msg and aside.read_bytes() == original
+
+
+def test_a_put_back_that_works_on_the_second_try_reports_the_write_error(tmp_path, monkeypatch):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    relay = h / "relay.json"
+    before = _snapshot(relay, a / f"{HOST_NAME}.json")
+    _fail_writing(monkeypatch, "relay.json")
+    _block_putting_back(monkeypatch, relay, times=1)  # the put-back right after the failed write fails once
+    with pytest.raises(OSError) as e:
+        install_host(extension_id="c" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                     launch=["/usr/bin/false"])
+    assert not isinstance(e.value, ih.RestoreError), "every file is back, yet the error says one is not"
+    assert e.value.errno == 28
+    assert _snapshot(*before) == before
+    assert sorted(p.name for p in h.iterdir()) == ["bin", "relay.json"]  # no set-aside original left
 
 
 def test_the_cli_fails_when_a_rollback_cannot_put_a_file_back(tmp_path, monkeypatch, capsys):
