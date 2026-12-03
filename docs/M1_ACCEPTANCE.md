@@ -16,7 +16,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 302 passed |
+| `.venv/bin/pytest core/tests -q` | 303 passed |
 | `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
@@ -218,7 +218,7 @@ Places in `install_host.py` that still turn an unexpected state into a default, 
 
 ### CodeRabbit on `ee8a983`
 
-The review has 6 inline comments (Major 1, Minor 5) and 3 Minor comments in its body only. All 9 were checked against the code. Eight are fixed, each with a test that failed first (for the two test findings, with a change to the code that the old test let through and the new one catches), in its own commit. One is answered.
+The review has 6 inline comments (Major 1, Minor 5) and 3 Minor comments in its body only. All 9 were checked against the code. Eight are fixed, each with a test that failed first (for the two test findings, with a change to the code that the old test let through and the new one catches), in its own commit. One is answered, and CodeRabbit withdrew it. Its follow-up on the Major (the last row) is fixed the same way.
 
 | Comment | Fix | Tests |
 |---|---|---|
@@ -229,6 +229,7 @@ The review has 6 inline comments (Major 1, Minor 5) and 3 Minor comments in its 
 | The `relay.json` replace test checked the old file only before `_write`, and counted any fsync | It checks inside the `os.replace` that swaps `relay.json` in: the old file is still whole, and the file moved in was fsynced, matched by device and inode | `test_relay_json_is_replaced_in_one_step_and_never_missing` (fails with `relay.json`'s fsync skipped, or with `relay.json` removed before the replace) |
 | A file that already had the drawn `.orig` name was recorded as the original; a rollback then put it in place of the real file | The name is drawn again until it is free, before it is recorded; if the rename still fails, the entry is taken out of the record before the error goes up | `test_a_file_that_already_has_the_chosen_original_name_is_not_taken_for_the_original`, `test_a_name_taken_between_choosing_it_and_the_move_is_not_taken_for_the_original` |
 | The scratch sweep could remove another data folder's in-flight scratch file in a shared browser folder | A manifest's scratch file is removed only when it holds this install's manifest; one that points elsewhere or is still empty is left; one that cannot be read stops the recovery | `test_scratch_files_in_a_shared_folder_are_removed_only_when_they_are_this_installs` |
+| Follow-up on the Major: an install for another data folder could still write the manifest between the recovery's check and its removal, because each holds only its own data folder's lock (uninstall's check and removal had the same gap) | A manifest's folder is locked (an `flock` on the folder) while a manifest there is set aside and written, put back, or checked and removed, by install, rollback, recovery and uninstall. The data folder's lock is always taken first and folder locks are never nested | `test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_folder` (the removal check starts the other install; fails with the folder lock removed) |
 | When `relay.json`'s text did not change (only the extension ID did), a run killed before the replace counted as done | No change in behaviour; the docstring of `_recover` now states the rule. The text is recorded only after every other file is written, so when `relay.json` already holds it the files on disk are the finished install, and finishing it leaves the wrapper, manifests and `relay.json` consistent | — |
 
 ## Owner checks in a real Chrome
@@ -282,3 +283,8 @@ Each of these was decided while building and is recorded with what it costs if i
 - The service worker's reconnect timers do not survive Chrome stopping the service worker. Reconnection then happens on the next tab event (opening or switching a tab), not on a timer.
 - The cat drawing is a placeholder until the owner picks one of the sketches in `design/cat-sketches/`.
 - Intel Macs are not supported by the app build (the bundled Python is aarch64).
+- Install picks a free random name (48 bits) for a file's original and then renames the file to it. Two gaps remain:
+  - A file created under that exact name between the check and the rename would be replaced by the rename.
+  - After a kill between recording the name and the rename, a file later created under that name would be taken for the original.
+
+  Only another install drawing the same 48-bit name at the same moment could do either. Closing the first gap would take an exclusive hard link, which does not keep a symlink as a symlink and is not available on every file system.
