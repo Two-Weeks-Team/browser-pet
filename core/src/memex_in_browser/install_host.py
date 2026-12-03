@@ -251,6 +251,16 @@ class _Undo:
         self._journal.unlink(missing_ok=True)
 
 
+def _written_here(path: Path, h: Path) -> bool | OSError:
+    """Whether a file the journal says this data folder's install wrote new is still that file. A
+    manifest can since have been written by an install for another data folder (the browser folders are
+    shared): it is this install's only when it points at this wrapper. The wrapper is in the data folder,
+    which only this data folder's installs write."""
+    if path.name != f"{HOST_NAME}.json":
+        return True
+    return _uses_wrapper(path, _wrapper(h))
+
+
 def _scratch(folder: Path, name: str) -> list[Path]:
     """The scratch files _write leaves in folder for name when it is killed before its os.replace:
     ".<name>.<8 characters from mkstemp>.tmp", and no other name."""
@@ -291,6 +301,8 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
             # Planned even when the file is not there now: the same file under another name (a folder and a
             # link to it) can come back with a put-back that runs first. Skipped then if it is still gone.
             steps.append((path, aside, "remove"))
+            if os.path.lexists(path) and isinstance(owner := _written_here(path, h), OSError):
+                blocked.append(f"could not read {path} to tell whether the interrupted install wrote it ({owner})")
         elif os.path.lexists(aside):
             steps.append((path, aside, "put back"))
         elif not os.path.lexists(path):
@@ -314,9 +326,17 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                 os.unlink(aside)
                 say(f"finished an interrupted install: removed {aside}, the original of {path}")
             elif step == "remove":
-                if os.path.lexists(path):
+                if not os.path.lexists(path):
+                    continue
+                owner = _written_here(path, h)
+                if isinstance(owner, OSError):
+                    raise owner
+                if owner:
                     os.unlink(path)
                     say(f"rolled back an interrupted install: removed {path}, which it had written")
+                else:
+                    say(f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
+                        "so another install has written it since")
             else:
                 _Undo._put_back(path, aside)
                 say(f"rolled back an interrupted install: put back {path}")

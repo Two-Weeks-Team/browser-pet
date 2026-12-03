@@ -949,3 +949,36 @@ def test_a_folder_with_nothing_to_undo_may_be_read_only(tmp_path, monkeypatch, c
     err = capsys.readouterr().err
     assert rc == 0, err
     assert not (h / "install.journal").exists()
+
+
+@pytest.mark.parametrize("since", ["another data folder installed there", "it cannot be read"])
+def test_a_rollback_leaves_a_manifest_it_did_not_write(tmp_path, monkeypatch, capsys, since):
+    h, other, a, shared = tmp_path / "h", tmp_path / "other-h", tmp_path / "nm-a", tmp_path / "nm-shared"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(shared), "new manifest written"],
+                            capture_output=True)
+    assert killed.returncode == -9, killed.stderr  # the journal says h wrote shared's manifest, new
+    theirs = shared / f"{HOST_NAME}.json"
+    install_host(extension_id="c" * 32, h=other, python=Path(sys.executable), browsers=(), extra_dirs=[shared],
+                 launch=["/usr/bin/true"])
+    assert json.loads(theirs.read_text())["path"] == str(other / "bin" / "mib-relay")
+    before = _tree(h, h / "bin", a, shared)
+    if since == "it cannot be read":
+        theirs.chmod(0)
+    monkeypatch.setenv("MIB_HOME", str(h))
+    capsys.readouterr()
+    try:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
+    finally:
+        if theirs.exists():
+            theirs.chmod(0o644)
+    err = capsys.readouterr().err
+    assert theirs.exists() and _tree(shared)[theirs] == before[theirs], "the other data folder's manifest went"
+    if since == "another data folder installed there":
+        assert rc == 0, err
+        assert f"kept {theirs}" in err
+        assert not (h / "install.journal").exists()
+    else:  # whose it is cannot be told: nothing is changed
+        assert rc == 1 and str(theirs) in err and "nothing was changed" in err, err
+        assert _tree(h, h / "bin", a, shared) == before
