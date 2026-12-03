@@ -16,16 +16,16 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 207 passed |
-| `node --test 'extension/tests/*.test.js'` | 63 passed |
+| `.venv/bin/pytest core/tests -q` | 213 passed |
+| `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
-| `.venv/bin/pytest e2e -q` | 17 passed |
-| The same E2E tests with the collected IDs reversed (`-p no:randomly`) | 17 passed |
+| `.venv/bin/pytest e2e -q` | 21 passed |
+| The same E2E tests with the collected IDs reversed (`-p no:randomly`) | 21 passed |
 | `.venv/bin/pytest e2e/test_m1.py::test_core_restart_reconnects -q` | 1 passed (the restart test on its own) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
 
-CI (`.github/workflows/ci.yml`, macos-15) runs the first four. The E2E suite and app signing run locally only: E2E needs four browser windows (A, B, C for criterion ①; D for the typing tests) and a native messaging host, and signing needs this Mac's keychain.
+CI (`.github/workflows/ci.yml`, macos-15) runs the first four. The E2E suite and app signing run locally only: E2E needs five browser windows (A, B, C for criterion ①; D for the typing tests; E for the candidates that must be spoken) and a native messaging host, and signing needs this Mac's keychain.
 
 ## Exit criteria
 
@@ -139,6 +139,18 @@ Six comments, all still valid; each code fix has a test that failed first.
 | `rm -rf "$MIB_HOME"` missed a folder given as `~/…` | The steps delete the folder `mib paths` prints | — |
 | A core started with `mib run` kept running after the app quit | The steps stop every core and check none is left before deleting the folder | — |
 
+### Fourth review: Important 4, Minor 1
+
+The review of `9445a99` found four Important issues and one Minor one. Each code fix has a test that failed first and is in its own commit. "Before → after" is the same reproduction run against `9445a99` and against the fixed head, each from its own `git archive` copy with fresh temporary profiles.
+
+| # | Finding | Fix | Tests | Before → after |
+|---|---|---|---|---|
+| A1 | A trailing report delayed past 2 s (a busy renderer) was turned into an input 1 s old, and an `input` event made by a page script counted as typing | Only events with `isTrusted` count. The core takes `age_ms` from 0 up to 2000; a report of an input 2 s old or older is ignored | `events a page script makes (isTrusted false) are not typing`, `test_an_input_report_older_than_the_grace_is_ignored`, `test_an_input_report_inside_the_grace_keeps_its_age`, E2E `test_a_late_report_of_the_last_key_does_not_hold_speech_past_two_seconds`, `test_an_input_event_made_by_the_page_is_not_typing` | renderer busy 2.13 s, candidate 2.2 s after the last key: `defer/typing` → `bubble/ok`; script-made `input` event: `defer/typing` → `bubble/ok` |
+| A2 | A drawn dot was lost when a new bubble came, and the panel opened from a dot did not list its rows once 50 newer rows came | A dot stays until it is pressed; a new bubble keeps it waiting. Pressing a dot passes its ids to the panel, and `get_log` returns those rows first (`picked`) besides the 50 most recent | three `cat_state.test.js` cases, `sw.test.js` panel-ids case, `test_get_log_puts_the_rows_asked_for_by_id_first_besides_the_recent_ones`, E2E `test_a_dot_stays_through_a_new_bubble_until_it_is_pressed`, `test_the_panel_opened_from_a_dot_lists_its_rows_first` | bubble, two dots, close, new bubble, close: `idle []`, no dot, `shown_at` unset → dot `[2, 3]`, both `shown_at` set; two dots then 50 newer rows: not in the panel → its top two rows |
+| A3 | An install that wrote no manifest still changed `relay.json`; when the last `relay.json` write failed, a new manifest was left untracked | When no manifest is written, or `relay.json` cannot be, every file the run wrote is put back (new manifests removed; wrapper, old manifests and `relay.json` as they were); the CLI exits 1 with the cause | `test_an_install_that_writes_no_manifest_leaves_the_install_as_it_was`, `test_a_failed_relay_json_write_removes_the_new_manifests_and_restores_the_old_ones`, `test_the_cli_fails_and_says_why_when_relay_json_cannot_be_written` | target is a file: launch changed to the failed request's → unchanged; `relay.json.tmp` is a folder: new manifest left untracked, old manifest rewritten → removed, old files unchanged |
+| A4 | The steps to delete a data folder did not quit Chrome, so the relay started the core again | The steps quit Chrome (every profile) first, then the app and any hand-started core, check none is left, and delete | — | — |
+| A5 | "Typing" in the rulings counted 2 s from the last report | It counts from the last real input, as the code and the I5 row say | — | — |
+
 ## Owner checks in a real Chrome
 
 The agent did not open any real Chrome profile. Please run these on this Mac and tick each one.
@@ -176,7 +188,7 @@ Each of these was decided while building and is recorded with what it costs if i
 - **Last valid soul.** The copy is written atomically (0600) after every successful load. At start-up the core tries `soul.md`, then the copy, and shows the `soul.md` error when it does not parse. When `soul.md` is broken and there is no copy, every rule is off until the file is fixed (`test_first_start_with_a_broken_soul_and_no_copy_turns_every_rule_off`). Only when `soul.md` does not exist does the core write the bundled default and use it (`test_first_start_without_a_soul_writes_and_uses_the_bundled_one`).
 - **Node test command.** Node 24 treats `node --test extension/tests/` as a module path; the glob form `node --test 'extension/tests/*.test.js'` is used locally and in CI.
 - **Manifest.** Adds `action` (needed for the side panel fallback `openPanelOnActionClick`) and lists `lib/bubble.js`, `lib/typing.js`, `lib/cat_state.js` as web-accessible because content scripts cannot use static `import`. Cost: a page can probe those three files to detect the extension. A second content script, `content/input.js`, runs in every frame and only reports input; the cat stays in the top frame.
-- **Cat states.** The state machine keeps the connection state under a bubble or dot, so the cat returns to the right state when the bubble closes. A dot that arrives while a bubble is showing waits; when the bubble closes (it times out, or Escape on the focused cat) the dot shows, and pressing the cat opens it and records `shown_at` (`test_dot_arriving_during_a_bubble_waits_and_opens_later`). If several dots wait, or a dot arrives while one is drawn, they are all kept: one dot stands for all of them, opening it shows the latest text, records `shown_at` for every one of them, and opens the side panel, whose log lists each of them.
+- **Cat states.** The state machine keeps the connection state under a bubble or dot, so the cat returns to the right state when the bubble closes. A dot that arrives while a bubble is showing waits; when the bubble closes (it times out, or Escape on the focused cat) the dot shows, and pressing the cat opens it and records `shown_at` (`test_dot_arriving_during_a_bubble_waits_and_opens_later`). If several dots wait, or a dot arrives while one is drawn, they are all kept: one dot stands for all of them, opening it shows the latest text, records `shown_at` for every one of them, and opens the side panel. A dot is kept until it is pressed: a new bubble covers it, and it shows again when that bubble closes (`test_a_dot_stays_through_a_new_bubble_until_it_is_pressed`). The side panel opened from a dot lists that dot's rows first, marked "누른 점", besides the 50 most recent rows, however many rows came after them (`test_the_panel_opened_from_a_dot_lists_its_rows_first`).
 - **Native messaging location for E2E.** With `--user-data-dir`, Chrome for Testing reads only `<user-data-dir>/NativeMessagingHosts`; installing into the `~/Library` browser folders alone connected 0 profiles. E2E installs into the user-data folders only by default (`MIB_E2E_NM=user-data`), so it never writes into `~/Library`. The opt-in `browser` and `both` modes write into the Chromium and Chrome for Testing folders under `~/Library`; they stop before writing if a `dev.memexinbrowser.relay.json` is already there, and remove only what they wrote.
 - **Isolated Python.** The bundled Python saw the builder's user site-packages. Python now runs with `-I` everywhere (build, app launch, relay wrapper) and `-B`, so the signed bundle never changes.
 - **Signing identity.** This keychain holds two `Apple Development` identities, which makes `codesign -s "Apple Development"` ambiguous; the build script resolves the first valid one to its SHA-1 (`SIGN_IDENTITY` overrides).
