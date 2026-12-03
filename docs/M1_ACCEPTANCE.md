@@ -16,11 +16,11 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 170 passed |
-| `node --test 'extension/tests/*.test.js'` | 37 passed |
-| `swift test --package-path app` | 12 tests, 0 failures |
+| `.venv/bin/pytest core/tests -q` | 190 passed |
+| `node --test 'extension/tests/*.test.js'` | 51 passed |
+| `swift test --package-path app` | 14 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension and app all `0.1.0`; CHANGELOG skipped, see rulings) |
-| `.venv/bin/pytest e2e -q` | 13 passed in 47.1 s |
+| `.venv/bin/pytest e2e -q` | 13 passed in 42.7 s; the tests that read the log also pass alone and in another order |
 | `.venv/bin/pytest e2e/test_m1.py::test_core_restart_reconnects -q` | 1 passed (the restart test on its own) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
 
@@ -81,6 +81,31 @@ Each item got a test that failed first, then the fix, in its own commit. The "be
 | m6 | The relay launched the core directly, not the Mac app | Default launch is `open -g -b dev.memexinbrowser.app --env MIB_HOME=<data folder>`; the app starts the core. `--dev-core` keeps the direct launch. Install says so when the app is not in `/Applications` or `~/Applications` | `test_default_launch_opens_the_app_by_bundle_id`, `test_find_app_matches_the_bundle_id_not_the_name`, `test_cli_without_the_app_says_so_and_names_the_dev_option`, `test_cli_with_the_app_installed_prints_no_notice`, `test_cli_dev_core_launches_the_cli_core_directly`, `test_cli_dev_core_and_launch_json_conflict` | launch `python -m memex_in_browser.cli run` → launch `open -g -b dev.memexinbrowser.app` |
 
 Found while fixing: stopping the core waited for idle clients to disconnect, so a connected `mib` or extension could hold up shutdown (`test_shutdown_does_not_wait_for_idle_clients`). Codex's re-review found two more P2 issues, also fixed test first: typing state outliving a navigation (fixed with I5), and "다시 보이기" not bringing the cat back without a reload (`after the cat is shown again, bubbles are presented as before`, and the E2E hidden-cat test now shows the site again).
+
+### CodeRabbit review
+
+CodeRabbit left 16 comments on `69516c8`. All 16 still applied to the code and were fixed; each fix has a test that failed first (for the E2E harness items, the failure was shown by running the old tests in another order or with an existing manifest).
+
+| Comment | Fix | Tests |
+|---|---|---|
+| App: `stop()` waited for the core with no limit on the main actor | `stop(timeout:)` sends SIGTERM, then SIGKILL after 3 s; `restart()` stops the old core on a background task and starts the new one after it is gone | `testStopKillsACoreThatDoesNotExit`, `testRestartStartsANewCoreAfterTheOldOneExits` (the old code hung past 25 s) |
+| Uninstalling one browser removed the relay that another browser still used | `relay.json` records the manifests; the shared files go only with the last one | `test_uninstalling_one_browser_keeps_the_relay_for_the_others`, `test_a_known_browser_folder_still_holding_our_manifest_keeps_the_relay` |
+| Evidence IDs with commas could make the same duplicate key | The key is the JSON list of sorted IDs | `test_evidence_key_does_not_merge_ids_that_contain_commas` |
+| A deferred candidate retried after its deadline could still speak | `process` drops it as `stale` first | `test_retry_after_the_deadline_drops_as_stale` |
+| Long titles could push `get_log` past the 1 MB frame | The reply keeps the newest rows that fit and sets `truncated` | `test_get_log_stays_under_the_frame_limit_with_long_titles` |
+| Duplicate YAML keys kept only the last value | The loader refuses a repeated key in any mapping | `test_duplicate_keys_are_soul_errors` |
+| `quiet_sites: false` became "no quiet sites" | Only a missing key or null means empty, for `quiet_sites` and `rules` | `test_quiet_sites_must_be_a_list_even_when_falsy`, `test_rules_must_be_a_mapping_even_when_falsy` |
+| Browser-folder E2E modes replaced an existing manifest | They stop before writing when one exists | Run with an existing manifest: exit 2, the file untouched |
+| E2E setup leaked the core and server on an early failure | Each cleanup is registered as soon as its resource exists | Same run: no temp folder or core left |
+| E2E tests depended on the log left by earlier tests | Each test makes the rows it checks | The old tests failed 3 of 4 in another order; the new ones pass alone and reordered |
+| The restart test pressed the cat before the dot arrived | Tests wait until the cat's accessible name says it holds a dot | `wait_for_dot` in the dot tests |
+| Keyboard focus in the bubble did not hold its timer | The timer is held while the pointer or focus is in the bubble; Escape in the bubble closes it | three `createBubbleHold` cases |
+| Showing the cat again left a bubble without its timer | `gate.restore(id)` presents the current bubble again | two `bubble_gate.test.js` cases |
+| The status refresh replaced an unsaved profile name | `createNameSync` keeps an edit until it is saved | `name_sync.test.js` |
+| A storage failure stopped reconnecting | `connect()` reports the error and schedules the next try | `sw.test.js` (loads the worker with a fake `chrome`) |
+| Storage failures left side panel requests unanswered | `set_profile_name`, `get_status` and `open_panel` answer with the error | `sw.test.js` |
+
+While running the suites, one Swift test failed once: it assumed the stand-in core had set its SIGTERM trap within 0.2 s. It now waits for a ready file (`3272d53`); delaying the trap by 0.5 s reproduces the old failure and passes with the fix.
 
 ## Owner checks in a real Chrome
 
