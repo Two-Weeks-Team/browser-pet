@@ -68,6 +68,15 @@ def test_hourly_count_survives_reopen(tmp_path):
     s2.close()
 
 
+def test_dots_do_not_count_toward_the_hourly_cap(store):
+    """The hourly cap limits bubbles that appear by themselves; a dot waits for a click and is not counted."""
+    for i in range(5):
+        log(store, outcome="dot", reason="hourly_limit", evidence_ids=[f"d{i}"], page_url=f"https://a.example/d{i}")
+    assert store.bubbles_since("p", T0 - timedelta(hours=1)) == 0
+    log(store, outcome="bubble", evidence_ids=["b"], page_url="https://a.example/b")
+    assert store.bubbles_since("p", T0 - timedelta(hours=1)) == 1
+
+
 def test_seen_by_evidence_key(store):
     log(store, evidence_ids=["b", "a"], outcome="dot")
     assert store.seen("revisit", evidence_key("revisit", ["a", "b"]), T0 - timedelta(hours=24))
