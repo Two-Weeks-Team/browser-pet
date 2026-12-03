@@ -367,3 +367,62 @@ async def test_non_string_evidence_dropped_and_logged_as_received(core, ids):
     row = sqlite3.connect(db_path(core)).execute(
         "SELECT evidence_ids FROM utterance_log WHERE id=?", (d["utterance_id"],)).fetchone()
     assert json.loads(row[0]) == ids
+
+
+async def _wait_status(h, pred, limit=5.0):
+    t0 = time.monotonic()
+    while not pred(st := await status(h)):
+        assert time.monotonic() - t0 < limit, st
+        await asyncio.sleep(0.05)
+    return st
+
+
+async def test_yaml_value_error_shown_then_fixed_file_reloads(core):
+    good = default_soul_text().replace("name: 보리", "name: 콩")
+    soul_path(core).write_text(good, encoding="utf-8")
+    await _wait_status(core, lambda s: s["soul_name"] == "콩")
+    soul_path(core).write_text(good.replace("name: 콩", "name: 2026-13-01"), encoding="utf-8")
+    st = await _wait_status(core, lambda s: s["soul_error"] is not None)
+    assert st["soul_name"] == "콩"
+    soul_path(core).write_text(good.replace("name: 콩", "name: 밤"), encoding="utf-8")
+    st = await _wait_status(core, lambda s: s["soul_name"] == "밤")
+    assert st["soul_error"] is None
+
+
+async def test_soul_watcher_survives_unexpected_errors(core, monkeypatch):
+    import memex_in_browser.server as server_mod
+
+    real = server_mod.load_soul
+    calls = {"n": 0}
+
+    def flaky(path):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("disk hiccup")
+        return real(path)
+
+    monkeypatch.setattr(server_mod, "load_soul", flaky)
+    soul_path(core).write_text(default_soul_text().replace("name: 보리", "name: 콩"), encoding="utf-8")
+    st = await _wait_status(core, lambda s: s["soul_error"] is not None)
+    assert "disk hiccup" in st["soul_error"]
+    soul_path(core).write_text(default_soul_text().replace("name: 보리", "name: 밤"), encoding="utf-8")
+    st = await _wait_status(core, lambda s: s["soul_name"] == "밤")
+    assert st["soul_error"] is None
+
+
+def test_run_starts_with_broken_soul(tmp_home):
+    tmp_home.chmod(0o700)
+    soul_path(tmp_home).write_text(default_soul_text().replace("name: 보리", "name: 2026-13-01"), encoding="utf-8")
+    env = dict(os.environ, MIB_HOME=str(tmp_home))
+    p = subprocess.Popen([*CORE, "run"], env=env, stderr=subprocess.PIPE)
+    try:
+        t0 = time.monotonic()
+        while (r := subprocess.run([*CORE, "status", "--json"], env=env, capture_output=True, text=True)).returncode:
+            assert p.poll() is None, p.stderr.read().decode()
+            assert time.monotonic() - t0 < 10
+            time.sleep(0.1)
+        st = json.loads(r.stdout)
+        assert st["soul_error"] and st["soul_name"] == "보리"
+    finally:
+        p.terminate()
+        p.wait(5)

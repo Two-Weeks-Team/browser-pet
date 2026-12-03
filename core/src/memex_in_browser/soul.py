@@ -84,6 +84,16 @@ def _int(data: Mapping[str, Any], key: str, minimum: int) -> int:
 
 
 def parse_soul(text: str) -> Soul:
+    """Parse soul.md. Every failure is a SoulError, whatever raised it underneath."""
+    try:
+        return _parse(text)
+    except SoulError:
+        raise
+    except Exception as e:  # noqa: BLE001 - a bad file must never escape as anything else
+        raise SoulError(f"soul.md: cannot be read ({type(e).__name__}: {e})") from e
+
+
+def _parse(text: str) -> Soul:
     front, body = _split_front_matter(text)
     try:
         data = yaml.safe_load(front)
@@ -91,13 +101,15 @@ def parse_soul(text: str) -> Soul:
         mark = getattr(e, "problem_mark", None)
         where = f" line {mark.line + 2}" if mark is not None else ""
         raise SoulError(f"soul.md{where}: front matter is not valid YAML") from e
+    except ValueError as e:  # e.g. "name: 2026-13-01" is read as a date and fails
+        raise SoulError(f"soul.md: front matter has a value YAML cannot read ({e}); quote text values") from e
     if not isinstance(data, dict):
         raise SoulError("soul.md: front matter must be a mapping of keys")
     if data.get("format") != SOUL_FORMAT:
         raise SoulError(f"format: unsupported value {data.get('format')!r}; this core reads format {SOUL_FORMAT}")
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
-        raise SoulError("name: must not be empty")
+        raise SoulError("name: must be non-empty text (quote it if YAML reads it as a date or number)")
     speech = data.get("speech", "")
     if not isinstance(speech, str):
         raise SoulError("speech: must be text")

@@ -93,3 +93,25 @@ def test_load_non_utf8_is_soul_error(tmp_path):
     p.write_bytes(b"---\nname: \xff\n---\n")
     with pytest.raises(SoulError):
         load_soul(p)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("name: 보리", "name: 2026-13-01"),          # YAML reads it as a date and fails with ValueError
+    ("name: 보리", "name: 2026-12-01"),          # a valid date is not a name
+    ("name: 보리", "name: 42"),
+    ("speech: ", "speech: 2026-12-01 #"),
+    ("name: 보리", "name: !!python/object:os.system ''"),  # safe_load refuses it: still a SoulError
+])
+def test_non_text_values_are_soul_errors(old, new):
+    text = (resources.files("memex_in_browser") / "default_soul.md").read_text(encoding="utf-8")
+    assert old in text
+    with pytest.raises(SoulError):
+        parse_soul(text.replace(old, new, 1))
+
+
+def test_template_read_as_date_is_soul_error():
+    text = (resources.files("memex_in_browser") / "default_soul.md").read_text(encoding="utf-8")
+    start = text.index("    template:", text.index("feed_ready:"))
+    end = text.index("\n", start)
+    with pytest.raises(SoulError):
+        parse_soul(text[:start] + "    template: 2026-12-01" + text[end:])

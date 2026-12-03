@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import fcntl
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -92,6 +93,10 @@ def _candidate(raw: Any) -> Candidate:
     )
 
 
+def _soul_error_text(e: Exception) -> str:
+    return str(e) if isinstance(e, SoulError) else f"soul.md: cannot be read ({type(e).__name__}: {e})"
+
+
 def _links_json(links: tuple[Link, ...]) -> list[dict]:
     return [{"url": l.url, "title": l.title} for l in links]
 
@@ -131,8 +136,8 @@ class Core:
         self.soul_stat = self._stat()
         try:
             return load_soul(self.soul_file)
-        except SoulError as e:
-            self.soul_error = str(e)
+        except Exception as e:  # noqa: BLE001 - a broken soul.md must not stop the core
+            self.soul_error = _soul_error_text(e)
             return parse_soul(default_soul_text())
 
     # soul watching
@@ -143,8 +148,8 @@ class Core:
         self.soul_stat = st
         try:
             soul = load_soul(self.soul_file)
-        except SoulError as e:
-            self.soul_error = str(e)
+        except Exception as e:  # noqa: BLE001 - keep the previous soul whatever went wrong
+            self.soul_error = _soul_error_text(e)
             return
         self.soul_error = None
         if soul.version != self.soul.version:
@@ -348,9 +353,13 @@ class Core:
 
 
 async def _every(interval: float, fn) -> None:
+    """Run fn forever; one failure is reported and the loop goes on."""
     while True:
         await asyncio.sleep(interval)
-        await fn()
+        try:
+            await fn()
+        except Exception as e:  # noqa: BLE001
+            print(f"core: {getattr(fn, '__name__', 'task')} failed: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 async def serve(
