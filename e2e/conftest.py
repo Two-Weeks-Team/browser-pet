@@ -1,4 +1,4 @@
-"""End-to-end setup: one core, three Chromium profiles with the unpacked extension, a local test page.
+"""End-to-end setup: one core, four Chromium profiles with the unpacked extension, a local test page.
 
 Nothing here touches a real Chrome profile: every profile is a fresh user-data-dir under /tmp.
 """
@@ -33,7 +33,10 @@ ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "extension"
 ARTIFACTS = ROOT / "e2e" / "artifacts"
 FIXTURE_PAGE = (ROOT / "e2e" / "fixtures" / "page.html").read_bytes()
-PROFILES = ("A", "B", "C")
+# A, B and C are the three profiles of criterion ①. D holds the typing tests, which fill its hourly cap
+# first, so their speech never uses up a bubble another test needs. Within a profile every test makes
+# the log state it checks (see fill_hourly_cap), so the tests pass in any order.
+PROFILES = ("A", "B", "C", "D")
 # Where to install the native messaging manifest: "user-data" (default: only
 # <user-data-dir>/NativeMessagingHosts), "browser" (only the per-browser folders in ~/Library) or "both".
 # Measured on macOS 27.2 with Playwright's Chrome for Testing: with --user-data-dir the browser reads only
@@ -146,13 +149,22 @@ def bubbles_this_hour(env: Env, profile: str) -> int:
 
 
 def fill_hourly_cap(env: Env, profile: str, tag: str) -> None:
-    """Use up the profile's bubbles this hour on pages with no tab, so its next candidate is a dot."""
-    for i in range(4):
+    """Use up the profile's bubbles this hour on pages with no tab, so its next candidate is a dot.
+    Typing left over from an earlier test (it counts for 2 s) defers a candidate; wait it out."""
+    spoken = 0
+    deadline = time.monotonic() + 10
+    for i in range(20):
         d = inject(env, rule="revisit", profile=profile, page=env.page_url(f"{tag}-fill-{i}"),
                    evidence_ids=[f"{tag}-fill-{i}"], facts=revisit_facts())
         if d["outcome"] == "dot":
             return
-    raise AssertionError(f"{profile} still speaks after 4 candidates: {d}")
+        if d["outcome"] == "defer" and time.monotonic() < deadline:
+            time.sleep(0.5)  # the deferred candidate is decided later; it can only fill the cap further
+            continue
+        spoken += 1
+        if spoken > 3:
+            break
+    raise AssertionError(f"{profile} still speaks after filling its cap: {d}")
 
 
 CAT_LABEL = "Memex in Browser 고양이: "

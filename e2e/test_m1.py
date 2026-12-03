@@ -11,7 +11,9 @@ from memex_in_browser.soul import default_soul_text
 
 from conftest import (
     ARTIFACTS,
+    DOT_LABEL,
     bubbles_this_hour,
+    cat_label,
     connected,
     fill_hourly_cap,
     inject,
@@ -30,10 +32,10 @@ MARKUP = '<img src=x onerror="window.__pwned=1">'
 
 def test_c1_three_profiles_connect(env):
     ids = set(env.profile_ids.values())
-    assert len(ids) == 3
+    assert len(ids) == len(env.profile_ids) >= 3  # A, B, C for criterion ①, plus D for the typing tests
     assert wait(lambda: connected(env) == ids, 20), status(env)
     st = status(env)
-    assert len({p["profile_id"] for p in st["profiles"]}) == 3
+    assert {p["profile_id"] for p in st["profiles"]} == ids
 
 
 def test_c3_no_evidence_no_bubble(env):
@@ -138,42 +140,47 @@ def test_c5_log_rows_have_rule_and_evidence(env):
 
 
 def test_typing_defers(env):
-    page = env.open("A", "typing")
+    # D's bubbles are used up first, so what is decided after typing stops is a dot, in any test order.
+    fill_hourly_cap(env, "D", "typing")
+    page = env.open("D", "typing")
     page.click("#note")
     page.keyboard.type("hello", delay=50)
     time.sleep(0.5)
-    d = inject(env, rule="revisit", profile="A", page=env.page_url("typing"), evidence_ids=["visit-typing"],
+    d = inject(env, rule="revisit", profile="D", page=env.page_url("typing"), evidence_ids=["visit-typing"],
                facts=revisit_facts())
     assert (d["outcome"], d["reason"]) == ("defer", "typing")
-    for _ in range(4):  # keep typing for a while; nothing may be shown meanwhile
+    for _ in range(4):  # keep typing for a while; nothing may be drawn meanwhile
         page.keyboard.type("x", delay=50)
         time.sleep(0.4)
-    assert rows(env, "SELECT count(*) FROM utterance_log WHERE evidence_ids = '[\"visit-typing\"]' "
-                     "AND shown_at IS NOT NULL")[0][0] == 0
-    # Stop typing: after the 2 s idle window the core re-decides and the bubble appears.
-    shown = wait(lambda: rows(env, "SELECT shown_at FROM utterance_log WHERE evidence_ids = '[\"visit-typing\"]' "
-                                   "AND outcome = 'bubble' AND shown_at IS NOT NULL"), 6)
-    assert shown
+    assert cat_label(page) != DOT_LABEL
+    assert not rows(env, "SELECT id FROM utterance_log WHERE evidence_ids = '[\"visit-typing\"]' "
+                         "AND outcome IN ('bubble', 'dot')")
+    # Stop typing: after the 2 s idle window the core decides again and the dot is drawn.
+    assert wait_for_dot(page, 6), "nothing was drawn after typing stopped"
+    assert rows(env, "SELECT reason FROM utterance_log WHERE evidence_ids = '[\"visit-typing\"]' "
+                     "AND outcome = 'dot'") == [("hourly_limit",)]
     page.close()
 
 
 def test_typing_lapses_when_the_tab_leaves_the_page(env):
     """Typing, then leaving for a page the extension does not run on, must not hold speech in other tabs."""
-    page = env.open("A", "leave-while-typing")
+    fill_hourly_cap(env, "D", "leave")  # not deferred → a dot, whatever ran before
+    page = env.open("D", "leave-while-typing")
     page.click("#note")
     page.keyboard.type("abc", delay=30)
     page.goto("about:blank")
-    other = env.open("A", "after-leave")
+    other = env.open("D", "after-leave")
     time.sleep(2.1)
-    d = inject(env, rule="revisit", profile="A", page=env.page_url("after-leave"), evidence_ids=["after-leave"],
+    d = inject(env, rule="revisit", profile="D", page=env.page_url("after-leave"), evidence_ids=["after-leave"],
                facts=revisit_facts())
-    assert (d["outcome"], d["reason"]) == ("bubble", "ok")
+    assert (d["outcome"], d["reason"]) == ("dot", "hourly_limit")
     other.close()
     page.close()
 
 
 def test_typing_in_an_iframe_defers(env):
-    page = env.open("A", "iframe-typing")
+    fill_hourly_cap(env, "D", "iframe")  # the deferred candidate later becomes a dot, not a bubble
+    page = env.open("D", "iframe-typing")
     page.evaluate("""() => {
         const f = document.createElement('iframe');
         f.id = 'editor';
@@ -185,7 +192,7 @@ def test_typing_in_an_iframe_defers(env):
     time.sleep(0.8)  # let the frame's content script start
     inner.click()
     page.keyboard.type("synthetic note", delay=30)
-    d = inject(env, rule="revisit", profile="A", page=env.page_url("iframe-typing"), evidence_ids=["iframe-typing"],
+    d = inject(env, rule="revisit", profile="D", page=env.page_url("iframe-typing"), evidence_ids=["iframe-typing"],
                facts=revisit_facts())
     assert (d["outcome"], d["reason"]) == ("defer", "typing")
     page.close()

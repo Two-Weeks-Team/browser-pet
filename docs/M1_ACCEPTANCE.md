@@ -24,7 +24,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 | `.venv/bin/pytest e2e/test_m1.py::test_core_restart_reconnects -q` | 1 passed (the restart test on its own) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
 
-CI (`.github/workflows/ci.yml`, macos-15) runs the first four. The E2E suite and app signing run locally only: E2E needs three browser windows and a native messaging host, and signing needs this Mac's keychain.
+CI (`.github/workflows/ci.yml`, macos-15) runs the first four. The E2E suite and app signing run locally only: E2E needs four browser windows (A, B, C for criterion ①; D for the typing tests) and a native messaging host, and signing needs this Mac's keychain.
 
 ## Exit criteria
 
