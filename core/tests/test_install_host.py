@@ -217,3 +217,46 @@ def test_the_same_data_folder_through_a_symlink_is_the_same_wrapper(tmp_path):
     removed = uninstall_host(h=link, browsers=(), extra_dirs=[a])
     assert [p.name for p in removed] == [f"{HOST_NAME}.json"] and not (a / f"{HOST_NAME}.json").exists()
     assert (b / f"{HOST_NAME}.json").exists() and (real / "bin" / "mib-relay").exists()
+
+
+def _snapshot(*paths: Path) -> dict:
+    return {p: (p.read_bytes(), p.stat().st_mode) if p.exists() else None for p in paths}
+
+
+def test_an_install_that_writes_no_manifest_leaves_the_install_as_it_was(tmp_path):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    before = _snapshot(h / "relay.json", h / "bin" / "mib-relay", a / f"{HOST_NAME}.json")
+    with pytest.raises(OSError):  # the target is a file, not a folder: no manifest is written
+        install_host(extension_id="b" * 32, h=h, python=tmp_path / "other-python", browsers=(),
+                     extra_dirs=[blocker], launch=["/usr/bin/false"])
+    assert _snapshot(*before) == before
+    assert json.loads((h / "relay.json").read_text())["launch"] == ["/usr/bin/true"]
+
+
+def test_a_failed_relay_json_write_removes_the_new_manifests_and_restores_the_old_ones(tmp_path):
+    h, a, c = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-c"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    before = _snapshot(h / "relay.json", h / "bin" / "mib-relay", a / f"{HOST_NAME}.json")
+    (h / "relay.json.tmp").mkdir()  # the last write cannot be made
+    with pytest.raises(OSError):
+        install_host(extension_id="b" * 32, h=h, python=tmp_path / "other-python", browsers=(),
+                     extra_dirs=[a, c], launch=["/usr/bin/false"])
+    assert not (c / f"{HOST_NAME}.json").exists(), "a manifest written by the failed install is left behind"
+    assert _snapshot(*before) == before  # the old manifest, wrapper and relay.json are as they were
+
+
+def test_the_cli_fails_and_says_why_when_relay_json_cannot_be_written(tmp_path):
+    h, nm = tmp_path / "h", tmp_path / "nm"
+    (h / "relay.json.tmp").mkdir(parents=True)
+    env = dict(os.environ, HOME=str(tmp_path), MIB_HOME=str(h))
+    r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", "install", "--browser", "none",
+                        "--extra-dir", str(nm), "--extension-id", "a" * 32, "--launch-json", "[]"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "install failed" in r.stderr and "relay.json" in r.stderr
+    assert not (nm / f"{HOST_NAME}.json").exists()

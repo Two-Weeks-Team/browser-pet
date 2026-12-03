@@ -67,9 +67,39 @@ def _manifest_dirs(browsers: Sequence[str], extra_dirs: Sequence[Path]) -> list[
 
 def _write(path: Path, text: str, mode: int) -> None:
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        if tmp.is_file():
+            tmp.unlink()
+        raise
+
+
+class _Undo:
+    """Keeps what each file held before this run wrote it, so a failed install can put it all back."""
+
+    def __init__(self) -> None:
+        self._saved: dict[Path, tuple[bytes, int] | None] = {}
+
+    def write(self, path: Path, text: str, mode: int) -> None:
+        if path not in self._saved:
+            self._saved[path] = (path.read_bytes(), path.stat().st_mode & 0o7777) if path.exists() else None
+        _write(path, text, mode)
+
+    def restore(self) -> None:
+        for path, old in self._saved.items():
+            try:
+                if old is None:
+                    path.unlink(missing_ok=True)  # new in this run
+                else:
+                    tmp = path.with_name(path.name + ".undo")
+                    tmp.write_bytes(old[0])
+                    os.chmod(tmp, old[1])
+                    os.replace(tmp, path)
+            except OSError:
+                pass  # best effort: the error that made the install fail is the one reported
 
 
 def install_host(
@@ -81,7 +111,11 @@ def install_host(
     extra_dirs: Sequence[Path] = (),
     launch: Sequence[str] | None = None,
 ) -> list[Path]:
-    """launch is what the relay runs when the core is down: None opens the Mac app, () runs nothing."""
+    """launch is what the relay runs when the core is down: None opens the Mac app, () runs nothing.
+
+    When no manifest can be written, or relay.json cannot be, every file this run wrote is put back as it
+    was (new manifests removed) and the error is raised. When some manifests are written and a later
+    folder fails, those are kept and recorded in relay.json, and the error is raised."""
     if not _ID.fullmatch(extension_id):
         raise ValueError(f"not a Chrome extension id: {extension_id!r}")
     for b in browsers:
@@ -91,13 +125,6 @@ def install_host(
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
     wrapper = _wrapper(h)
     wrapper.parent.mkdir(mode=0o700, exist_ok=True)
-    _write(
-        wrapper,
-        "#!/bin/sh\n"
-        f"export MIB_HOME={shlex.quote(str(h))}\n"
-        f'exec {shlex.quote(str(Path(python).absolute()))} -I -m memex_in_browser.relay "$@"\n',
-        0o755,
-    )
     if launch is None:
         launch = app_launch(h)
     manifest = {
@@ -107,19 +134,36 @@ def install_host(
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{extension_id}/"],
     }
-    written = []
+    undo = _Undo()
+    written: list[Path] = []
+    failed: OSError | None = None
     try:
-        for d in _manifest_dirs(browsers, extra_dirs):
-            d.mkdir(parents=True, exist_ok=True)
-            target = d / f"{HOST_NAME}.json"
-            _write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
-            written.append(target)
-    finally:
+        undo.write(
+            wrapper,
+            "#!/bin/sh\n"
+            f"export MIB_HOME={shlex.quote(str(h))}\n"
+            f'exec {shlex.quote(str(Path(python).absolute()))} -I -m memex_in_browser.relay "$@"\n',
+            0o755,
+        )
+        try:
+            for d in _manifest_dirs(browsers, extra_dirs):
+                d.mkdir(parents=True, exist_ok=True)
+                target = d / f"{HOST_NAME}.json"
+                undo.write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
+                written.append(target)
+        except OSError as e:
+            if not written:
+                raise  # nothing written: the install is put back as it was, relay.json untouched
+            failed = e  # the manifests already written are kept and recorded below
         # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
-        # It is written even when a later folder fails, so the manifests already written are not forgotten.
         manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
-        _write(h / "relay.json",
-               json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
+        undo.write(h / "relay.json",
+                   json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
+    except BaseException:
+        undo.restore()
+        raise
+    if failed is not None:
+        raise failed
     return written
 
 
