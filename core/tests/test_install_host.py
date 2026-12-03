@@ -190,6 +190,28 @@ def test_the_cli_says_which_manifest_it_could_not_read(tmp_path, monkeypatch, ca
     assert rc != 0 and str(other) in err and "could not read" in err
     assert (h / "bin" / "mib-relay").exists()
 
+
+@pytest.mark.parametrize("damage", ["unreadable", "not json"])
+def test_an_uninstall_leaves_a_relay_json_it_cannot_read_as_it_was(tmp_path, damage):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    for d in (a, b):
+        install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[d],
+                     launch=["/usr/bin/true"])
+    relay = h / "relay.json"
+    if damage == "not json":
+        relay.write_text('{"launch": ["/usr/bin/true"], "manif')
+    before = relay.read_bytes()
+    problems = []
+    if damage == "unreadable":
+        relay.chmod(0)
+    try:
+        removed = uninstall_host(h=h, browsers=(), extra_dirs=[a], on_unreadable=lambda p, e: problems.append(p))
+    finally:
+        relay.chmod(0o600)
+    assert removed == [a / f"{HOST_NAME}.json"]
+    assert relay.read_bytes() == before, "relay.json, with its launch command, was rewritten"
+    assert problems == [relay]
+
 def _cli(home: Path, mib_home: Path, cwd: Path, *args):
     env = dict(os.environ, HOME=str(home), MIB_HOME=str(mib_home))
     r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", *args], env=env, cwd=cwd,

@@ -261,16 +261,27 @@ def uninstall_host(
     browsers: Sequence[str] = ("chrome",),
     extra_dirs: Sequence[Path] = (),
     on_kept: Callable[[Path], None] | None = None,
-    on_unreadable: Callable[[Path, OSError], None] | None = None,
+    on_unreadable: Callable[[Path, Exception], None] | None = None,
 ) -> list[Path]:
     """Remove the chosen manifests that point at this data folder's wrapper; remove the shared wrapper and
     relay.json only when none is left. A manifest that points elsewhere (another MIB_HOME) is kept and
     passed to on_kept. A manifest that cannot be read is kept and counts as still using the wrapper (it
-    may), and is passed to on_unreadable with the error."""
-    unreadable: dict[Path, OSError] = {}
+    may), and is passed to on_unreadable with the error. So is a relay.json that cannot be read or parsed:
+    with no record of which manifests use the wrapper, the wrapper and relay.json are left as they are."""
+    unreadable: dict[Path, Exception] = {}
     h = Path(h).absolute()
     wrapper = _wrapper(h)
+    relay = h / "relay.json"
     with _holding(h) if h.is_dir() else contextlib.nullcontext():
+        try:
+            config = json.loads(relay.read_text(encoding="utf-8"))
+            if not isinstance(config, dict):
+                raise ValueError("not a JSON object")
+        except (FileNotFoundError, NotADirectoryError):
+            config = {}
+        except (OSError, ValueError) as e:
+            config = None
+            unreadable[relay] = e
         removed = []
         for d in _manifest_dirs(browsers, extra_dirs):
             target = d / f"{HOST_NAME}.json"
@@ -289,8 +300,10 @@ def uninstall_host(
         # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
         # (an older relay.json has no record).
         known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]
+        recorded = config.get("manifests") if config is not None else None
+        recorded = [Path(m) for m in recorded if isinstance(m, str)] if isinstance(recorded, list) else []
         left = []
-        for m in sorted({*map(Path, _recorded_manifests(h)), *known, *unreadable}):
+        for m in sorted({*recorded, *known, *(u for u in unreadable if u != relay)}):
             uses = _uses_wrapper(m, wrapper)
             if isinstance(uses, OSError):
                 unreadable.setdefault(m, uses)
@@ -299,21 +312,17 @@ def uninstall_host(
         if on_unreadable is not None:
             for m, e in unreadable.items():
                 on_unreadable(m, e)
+        if config is None:
+            return removed  # which manifests still use the wrapper is unknown: keep it and relay.json as they are
         if left:
-            try:
-                data = json.loads((h / "relay.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                data = {}
-            launch = data.get("launch", []) if isinstance(data, dict) else []
-            _write(h / "relay.json",
-                   json.dumps({"launch": launch, "manifests": left}, ensure_ascii=False) + "\n", 0o600)
+            _write(relay, json.dumps({"launch": config.get("launch", []), "manifests": left}, ensure_ascii=False)
+                   + "\n", 0o600)
             return removed
-        for p in (wrapper, h / "relay.json"):
+        for p in (wrapper, relay):
             if p.exists():
                 p.unlink()
                 removed.append(p)
         return removed
-
 
 def main(argv: list[str] | None = None) -> int:
     from .paths import home
@@ -358,9 +367,9 @@ def main(argv: list[str] | None = None) -> int:
 
     unread: list[Path] = []
 
-    def unreadable(p: Path, e: OSError) -> None:
+    def unreadable(p: Path, e: Exception) -> None:
         unread.append(p)
-        print(f"kept {p}: could not read it ({e}), so the relay it may use is kept too", file=sys.stderr)
+        print(f"kept {p}: could not read it ({e}), so the relay is kept as it is", file=sys.stderr)
 
     for p in uninstall_host(h=h, browsers=browsers, extra_dirs=args.extra_dir, on_kept=kept,
                             on_unreadable=unreadable):
