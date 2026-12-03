@@ -147,10 +147,14 @@ def _parse(text: str) -> Soul:
         raise SoulError("speech: must be text")
     max_per_page = _int(data, "max_per_page", MAX_PER_PAGE_RANGE)
     max_per_hour = _int(data, "max_per_hour", MAX_PER_HOUR_RANGE)
-    quiet = data.get("quiet_sites") or []
+    quiet = data.get("quiet_sites")
+    if quiet is None:  # missing or null; false, 0 and "" are mistakes, not "no sites"
+        quiet = []
     if not isinstance(quiet, list) or not all(isinstance(q, str) and q.strip() for q in quiet):
         raise SoulError("quiet_sites: must be a list of host names")
-    raw_rules = data.get("rules") or {}
+    raw_rules = data.get("rules")
+    if raw_rules is None:
+        raw_rules = {}
     if not isinstance(raw_rules, dict):
         raise SoulError("rules: must be a mapping of rule names")
     rules: dict[str, RuleConfig] = {}

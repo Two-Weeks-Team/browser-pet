@@ -151,3 +151,22 @@ def test_duplicate_keys_are_soul_errors(old, new):
     assert old in DEFAULT_TEXT
     with pytest.raises(SoulError, match="duplicate key"):
         parse_soul(DEFAULT_TEXT.replace(old, new, 1))
+
+
+@pytest.mark.parametrize("value", ["false", "0", '""', "{}", "no"])
+def test_quiet_sites_must_be_a_list_even_when_falsy(value):
+    with pytest.raises(SoulError, match="quiet_sites"):
+        parse_soul(DEFAULT_TEXT.replace("quiet_sites: []", f"quiet_sites: {value}"))
+
+
+@pytest.mark.parametrize("value", ["false", "0", '""', "[]"])
+def test_rules_must_be_a_mapping_even_when_falsy(value):
+    text = DEFAULT_TEXT
+    start, end = text.index("rules:\n"), text.index("---\n", 4)
+    with pytest.raises(SoulError, match="rules"):
+        parse_soul(text[:start] + f"rules: {value}\n" + text[end:])
+
+
+@pytest.mark.parametrize("value", ["", "null", "~"])
+def test_missing_or_null_quiet_sites_is_an_empty_list(value):
+    assert parse_soul(DEFAULT_TEXT.replace("quiet_sites: []", f"quiet_sites: {value}")).quiet_sites == ()
