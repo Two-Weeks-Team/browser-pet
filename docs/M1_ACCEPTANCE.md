@@ -111,6 +111,8 @@ While running the suites, one Swift test failed once: it assumed the stand-in co
 
 The agent did not open any real Chrome profile. Please run these on this Mac and tick each one.
 
+Start from an empty data folder. Data folders made by development builds before 0.1.0 are not supported (0.1.0 is the first release and has no migration; see `CHANGELOG.md`), so delete any such folder first: quit the app, then run `rm -rf ~/Library/Application\ Support/MemexInBrowser` (or `rm -rf "$MIB_HOME"` if you set `MIB_HOME`). The E2E suite and the core tests always start from a new temporary folder.
+
 1. Build the app (`scripts/build_app.sh`), copy `dist/Memex in Browser.app` to `/Applications` (or `~/Applications`) and open it once.
 2. Install the native messaging manifest for Chrome:
    `python -m memex_in_browser.install_host install --browser chrome --extension-id hcdlhofaldajpddckbdlldojoahghofg`
