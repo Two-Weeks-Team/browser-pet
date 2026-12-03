@@ -67,14 +67,16 @@ def _manifest_dirs(browsers: Sequence[str], extra_dirs: Sequence[Path]) -> list[
 
 
 def _write(path: Path, text: str, mode: int) -> None:
-    tmp = path.with_name(path.name + ".tmp")
+    # A scratch file of its own in the same folder: a file that happens to have a fixed scratch name is
+    # never written over.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        tmp.write_text(text, encoding="utf-8")
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except OSError:
-        if tmp.is_file():
-            tmp.unlink()
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(name, mode)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
         raise
 
 

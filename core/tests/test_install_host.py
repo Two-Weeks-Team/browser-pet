@@ -237,12 +237,24 @@ def test_an_install_that_writes_no_manifest_leaves_the_install_as_it_was(tmp_pat
     assert json.loads((h / "relay.json").read_text())["launch"] == ["/usr/bin/true"]
 
 
-def test_a_failed_relay_json_write_removes_the_new_manifests_and_restores_the_old_ones(tmp_path):
+def _fail_writing(monkeypatch, name: str):
+    """Make every write of a file with this name fail, as a full disk or a permission error would."""
+    real = ih._write
+
+    def write(path, text, mode):
+        if Path(path).name == name:
+            raise OSError(28, "No space left on device (for the test)", str(path))
+        return real(path, text, mode)
+
+    monkeypatch.setattr(ih, "_write", write)
+
+
+def test_a_failed_relay_json_write_removes_the_new_manifests_and_restores_the_old_ones(tmp_path, monkeypatch):
     h, a, c = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-c"
     install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
                  launch=["/usr/bin/true"])
     before = _snapshot(h / "relay.json", h / "bin" / "mib-relay", a / f"{HOST_NAME}.json")
-    (h / "relay.json.tmp").mkdir()  # the last write cannot be made
+    _fail_writing(monkeypatch, "relay.json")  # the last write cannot be made
     with pytest.raises(OSError):
         install_host(extension_id="b" * 32, h=h, python=tmp_path / "other-python", browsers=(),
                      extra_dirs=[a, c], launch=["/usr/bin/false"])
@@ -250,15 +262,15 @@ def test_a_failed_relay_json_write_removes_the_new_manifests_and_restores_the_ol
     assert _snapshot(*before) == before  # the old manifest, wrapper and relay.json are as they were
 
 
-def test_the_cli_fails_and_says_why_when_relay_json_cannot_be_written(tmp_path):
+def test_the_cli_fails_and_says_why_when_relay_json_cannot_be_written(tmp_path, monkeypatch, capsys):
     h, nm = tmp_path / "h", tmp_path / "nm"
-    (h / "relay.json.tmp").mkdir(parents=True)
-    env = dict(os.environ, HOME=str(tmp_path), MIB_HOME=str(h))
-    r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", "install", "--browser", "none",
-                        "--extra-dir", str(nm), "--extension-id", "a" * 32, "--launch-json", "[]"],
-                       env=env, capture_output=True, text=True)
-    assert r.returncode != 0
-    assert "install failed" in r.stderr and "relay.json" in r.stderr
+    monkeypatch.setenv("MIB_HOME", str(h))
+    _fail_writing(monkeypatch, "relay.json")
+    rc = ih.main(["install", "--browser", "none", "--extra-dir", str(nm), "--extension-id", "a" * 32,
+                  "--launch-json", "[]"])
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "install failed" in err and "relay.json" in err
     assert not (nm / f"{HOST_NAME}.json").exists()
 
 
@@ -267,7 +279,7 @@ def _xattr(*args):
 
 
 @pytest.mark.skipif(not Path("/usr/bin/xattr").exists(), reason="needs macOS xattr")
-def test_a_failed_install_puts_back_the_original_files_themselves(tmp_path):
+def test_a_failed_install_puts_back_the_original_files_themselves(tmp_path, monkeypatch):
     # The old manifest is a symlink to the owner's file and the wrapper has an extended attribute; a
     # rollback must put those very files back, not copies of their bytes.
     h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
@@ -280,7 +292,7 @@ def test_a_failed_install_puts_back_the_original_files_themselves(tmp_path):
     assert _xattr("-w", "dev.test.marker", "present", str(wrapper)).returncode == 0
     (a / f"{HOST_NAME}.json.undo").mkdir()  # a fixed scratch name in the way must not matter
     backing_before = backing.read_bytes()
-    (h / "relay.json.tmp").mkdir()
+    _fail_writing(monkeypatch, "relay.json")
     with pytest.raises(OSError):
         install_host(extension_id="b" * 32, h=h, python=tmp_path / "other-python", browsers=(),
                      extra_dirs=[a, b], launch=["/usr/bin/false"])
@@ -318,7 +330,7 @@ def test_a_rollback_that_cannot_put_a_file_back_says_which_and_where_the_origina
     [manifest] = install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(),
                               extra_dirs=[a], launch=["/usr/bin/true"])
     original = manifest.read_bytes()
-    (h / "relay.json.tmp").mkdir()
+    _fail_writing(monkeypatch, "relay.json")
     _block_putting_back(monkeypatch, manifest)
     with pytest.raises(ih.RestoreError) as e:
         install_host(extension_id="c" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
@@ -335,9 +347,21 @@ def test_the_cli_fails_when_a_rollback_cannot_put_a_file_back(tmp_path, monkeypa
     args = ["install", "--browser", "none", "--extra-dir", str(nm), "--extension-id", "a" * 32, "--launch-json", "[]"]
     assert ih.main(args) == 0
     manifest = nm / f"{HOST_NAME}.json"
-    (h / "relay.json.tmp").mkdir()
+    _fail_writing(monkeypatch, "relay.json")
     _block_putting_back(monkeypatch, manifest)
     capsys.readouterr()
     assert ih.main(args) != 0
     err = capsys.readouterr().err
     assert "install failed" in err and str(manifest) in err and "kept at" in err
+
+
+def test_install_leaves_a_file_that_happens_to_have_the_scratch_name_alone(tmp_path):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    h.mkdir()
+    a.mkdir()
+    owner = {h / "relay.json.tmp": "owner relay notes", a / f"{HOST_NAME}.json.tmp": "owner manifest notes"}
+    for path, text in owner.items():
+        path.write_text(text)
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a], launch=[])
+    assert {p: p.read_text() for p in owner} == owner
+    assert json.loads((h / "relay.json").read_text())["launch"] == []
