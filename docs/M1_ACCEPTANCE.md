@@ -145,9 +145,10 @@ The agent did not open any real Chrome profile. Please run these on this Mac and
 
 Start from an empty data folder. Data folders made by development builds before 0.1.0 are not supported (0.1.0 is the first release and has no migration; see `CHANGELOG.md`), so delete any such folder first:
 
-1. Quit the app. It stops the core it started.
-2. If you started a core yourself with `mib run`, stop it too: Ctrl-C in its terminal, or find it with `pgrep -fl 'mib run|memex_in_browser.cli run'` and send it `kill -TERM <pid>`. Run the `pgrep` again and check that no core is listed. A core left running keeps its lock and socket, and two cores could run once the folder is gone.
-3. Run `mib paths`. Its `home` line is the data folder, with a `~` in `MIB_HOME` already expanded. Delete that folder: `rm -rf "<home>"`. Without `MIB_HOME` it is `~/Library/Application Support/MemexInBrowser`.
+1. Quit Chrome, every profile (Chrome → Quit Google Chrome). While the extension is connected, the relay starts the core again after it stops.
+2. Quit the app. It stops the core it started.
+3. If you started a core yourself with `mib run`, stop it too: Ctrl-C in its terminal, or find it with `pgrep -fl 'mib run|memex_in_browser.cli run'` and send it `kill -TERM <pid>`. Run the `pgrep` again and check that no core is listed. A core left running keeps its lock and socket, and two cores could run once the folder is gone.
+4. Run `mib paths`. Its `home` line is the data folder, with a `~` in `MIB_HOME` already expanded. Delete that folder: `rm -rf "<home>"`. Without `MIB_HOME` it is `~/Library/Application Support/MemexInBrowser`.
 
 The E2E suite and the core tests always start from a new temporary folder.
 
