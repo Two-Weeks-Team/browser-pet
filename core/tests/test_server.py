@@ -523,3 +523,14 @@ async def test_protocol_must_be_the_integer_1(core, protocol):
     err = await c.recv_type("error")
     assert err["code"] == "protocol_mismatch"
     await c.close()
+
+@pytest.mark.parametrize("rule", [None, "", 3])
+async def test_candidate_without_rule_name_is_refused_not_logged(core, rule):
+    cand = revisit()
+    if rule is None:
+        del cand["rule"]
+    else:
+        cand["rule"] = rule
+    reply = await cli(core, {"type": "inject", "candidate": cand}, "error")
+    assert reply["code"] == "bad_candidate"
+    assert sqlite3.connect(db_path(core)).execute("SELECT count(*) FROM utterance_log").fetchone()[0] == 0

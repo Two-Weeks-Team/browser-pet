@@ -107,12 +107,20 @@ def test_c2_soul_reload_5s(env):
 
 
 def test_c5_log_rows_have_rule_and_evidence(env):
-    spoken = rows(env, "SELECT rule, evidence_ids FROM utterance_log WHERE outcome IN ('bubble','dot')")
-    assert len(spoken) >= 5
-    for rule, ev in spoken:
-        assert rule and json.loads(ev), (rule, ev)
-    for (rule,) in rows(env, "SELECT rule FROM utterance_log"):
-        assert rule
+    """Every row names its rule and outcome; bubbles and dots carry at least one evidence id; dropped rows keep
+    the evidence they were given (an empty list included) and the reason they were dropped."""
+    log = rows(env, "SELECT id, rule, outcome, reason, evidence_ids FROM utterance_log ORDER BY id")
+    assert {o for _, _, o, _, _ in log} >= {"bubble", "dot", "drop"}
+    for row_id, rule, outcome, reason, ev in log:
+        ids = json.loads(ev)
+        assert isinstance(rule, str) and rule.strip(), row_id
+        assert outcome in ("bubble", "dot", "drop", "defer"), row_id
+        assert isinstance(ids, list), row_id
+        if outcome in ("bubble", "dot"):
+            assert ids and all(isinstance(i, str) and i.strip() for i in ids), (row_id, ids)
+        else:
+            assert isinstance(reason, str) and reason.strip(), row_id
+    assert any(o == "drop" and json.loads(ev) == [] for _, _, o, _, ev in log)  # the 20 from test_c3
 
 
 def test_typing_defers(env):

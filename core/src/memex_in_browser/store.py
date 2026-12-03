@@ -28,11 +28,11 @@ CREATE TABLE utterance_log (
     device_id    TEXT NOT NULL,
     profile_id   TEXT NOT NULL,
     page_key     TEXT NOT NULL,
-    rule         TEXT NOT NULL,
+    rule         TEXT NOT NULL CHECK (length(rule) > 0),
     evidence_ids TEXT NOT NULL CHECK (json_valid(evidence_ids) AND json_type(evidence_ids) = 'array'),
     evidence_key TEXT NOT NULL,
     outcome      TEXT NOT NULL CHECK (outcome IN ('bubble','dot','drop','defer')),
-    reason       TEXT NOT NULL,
+    reason       TEXT NOT NULL CHECK (length(reason) > 0),
     text         TEXT,
     links        TEXT NOT NULL DEFAULT '[]',
     shown_at     TEXT,
@@ -125,6 +125,8 @@ class Store:
         links: Sequence[Link],
     ) -> int:
         ids = list(evidence_ids)  # logged exactly as received, even when they are not valid ids
+        if str(outcome) in ("bubble", "dot") and not (ids and all(isinstance(e, str) and e.strip() for e in ids)):
+            raise ValueError("a bubble or dot needs at least one evidence id, all non-empty strings")
         key_parts = [e if isinstance(e, str) else json.dumps(e, sort_keys=True) for e in ids]
         cur = self._db.execute(
             "INSERT INTO utterance_log (ts, device_id, profile_id, page_key, rule, evidence_ids, evidence_key, "

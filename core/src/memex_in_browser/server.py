@@ -84,8 +84,11 @@ def _candidate(raw: Any) -> Candidate:
     facts = raw.get("facts") or {}
     if not isinstance(ids, list) or not isinstance(facts, dict):
         raise ValueError("evidence_ids must be a list and facts an object")
+    rule = raw.get("rule")
+    if not isinstance(rule, str) or not rule.strip():
+        raise ValueError("rule must be a non-empty rule name")  # every logged row names its rule
     return Candidate(
-        rule=str(raw.get("rule", "")),
+        rule=rule,
         profile_id=str(raw.get("profile_id", "")),
         page_url=str(raw.get("page_url", "")),
         evidence_ids=tuple(ids),  # kept as received; the arbiter accepts non-empty strings only

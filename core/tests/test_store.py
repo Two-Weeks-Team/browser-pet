@@ -25,10 +25,13 @@ def log(s, **kw):
 
 
 def test_bubble_without_evidence_violates_constraint(store):
-    with pytest.raises(sqlite3.IntegrityError):
-        log(store, evidence_ids=[], outcome="bubble")
-    with pytest.raises(sqlite3.IntegrityError):
-        log(store, evidence_ids=[], outcome="dot")
+    for outcome in ("bubble", "dot"):
+        with pytest.raises((sqlite3.IntegrityError, ValueError)):
+            log(store, evidence_ids=[], outcome=outcome)
+        with pytest.raises(sqlite3.IntegrityError):  # the schema refuses it too, without the store's check
+            store._db.execute(
+                "INSERT INTO utterance_log (ts, device_id, profile_id, page_key, rule, evidence_ids, evidence_key, "
+                "outcome, reason) VALUES ('t','d','p','k','revisit','[]','revisit|',?,'ok')", (outcome,))
 
 
 def test_drop_without_evidence_is_kept(store):
@@ -109,3 +112,16 @@ def test_user_version_is_1(tmp_path):
 def test_wal_mode(tmp_path):
     Store(tmp_path / "db").close()
     assert sqlite3.connect(tmp_path / "db").execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_every_row_needs_a_rule_and_a_reason(store):
+    with pytest.raises(sqlite3.IntegrityError):
+        log(store, rule="", outcome="drop", reason="unknown_rule", evidence_ids=[])
+    with pytest.raises(sqlite3.IntegrityError):
+        log(store, outcome="drop", reason="", evidence_ids=[])
+
+
+def test_spoken_rows_need_string_evidence_ids(store):
+    for bad in ([None], [""], [1], ["e1", None]):
+        with pytest.raises(ValueError):  # SQLite CHECK cannot look inside the array; the store checks it
+            log(store, evidence_ids=bad, outcome="bubble")
