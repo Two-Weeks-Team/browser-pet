@@ -16,8 +16,9 @@
   const origin = location.origin;
   const posKey = "pos:" + origin;
   const stored = await chrome.storage.local.get(["hidden_sites", posKey]);
-  const hiddenSites = Array.isArray(stored.hidden_sites) ? stored.hidden_sites : [];
-  if (hiddenSites.includes(origin)) return;
+  const isHiddenSite = (list) => Array.isArray(list) && list.includes(origin);
+  // On a hidden site the cat is built but not attached; it appears when the site is shown again.
+  const hiddenAtStart = isHiddenSite(stored.hidden_sites);
 
   const STATE_LABEL = {
     idle: "쉬는 중",
@@ -84,7 +85,7 @@
   cat.append(img, dot, close);
   wrap.append(bubble, cat);
   shadow.append(style, wrap);
-  document.documentElement.appendChild(host);
+  if (!hiddenAtStart) document.documentElement.appendChild(host);
 
   function applyPos(p) {
     if (!p || !Number.isFinite(p.left) || !Number.isFinite(p.top)) return;
@@ -242,10 +243,29 @@
     const list = Array.isArray(got.hidden_sites) ? got.hidden_sites : [];
     if (!list.includes(origin)) list.push(origin);
     await chrome.storage.local.set({ hidden_sites: list });
+    hideCat();
+  });
+
+  function hideCat() {
     gate.remove();
     host.remove();
     reportTab(); // reports visible: false from now on
+  }
+
+  function showCat() {
+    if (host.isConnected) return;
+    document.documentElement.appendChild(host);
+    gate.restore();
+    reportTab();
+  }
+
+  // The side panel's "다시 보이기" (or hiding from another tab) changes the list: follow it here.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes.hidden_sites) return;
+    if (isHiddenSite(changes.hidden_sites.newValue)) hideCat();
+    else showCat();
   });
+  if (hiddenAtStart) gate.remove();
 
   render();
   reportTab();

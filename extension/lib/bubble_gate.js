@@ -45,5 +45,9 @@ export function createBubbleGate({ isVisible, ack, startTimer }) {
       removed = true;
       waiting = null;
     },
+    /** The site was shown again ("다시 보이기"): the cat is back on the page. */
+    restore() {
+      removed = false;
+    },
   };
 }

@@ -236,6 +236,14 @@ def test_hidden_cat_does_not_acknowledge(env):
         assert d["outcome"] == "bubble"
         time.sleep(1.5)
         assert shown_at(env, d["utterance_id"]) is None
+        # A page opened while the site is hidden has no cat either.
+        later = env.open("C", "hidden-cat-later")
+        assert later.evaluate("document.querySelector('memex-in-browser-root') === null")
+        # "다시 보이기" in the side panel removes the site from the list: both open pages get the cat back.
+        sw.evaluate("chrome.storage.local.set({hidden_sites: []})")
+        for p in (page, later):
+            assert wait(lambda: p.evaluate("document.querySelector('memex-in-browser-root') !== null"), 3)
+        later.close()
     finally:
         # Every test page shares one origin; un-hide it for the rest of the run.
         sw.evaluate("chrome.storage.local.remove('hidden_sites')")

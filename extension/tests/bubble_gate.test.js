@@ -67,3 +67,13 @@ test("after the cat is hidden on a site nothing is shown or acknowledged", () =>
   assert.deepEqual(log, []);
   assert.equal(gate.removed, true);
 });
+
+test("after the cat is shown again, bubbles are presented as before", () => {
+  const { gate, log } = setup(true);
+  gate.remove();
+  gate.entered(7);
+  gate.restore();
+  assert.equal(gate.removed, false);
+  gate.entered(8);
+  assert.deepEqual(log, [["ack", 8], ["timer"]]);
+});
