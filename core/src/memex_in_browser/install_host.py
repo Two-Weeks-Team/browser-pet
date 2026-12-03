@@ -99,6 +99,19 @@ def _holding(h: Path):
         os.close(fd)  # closing releases the lock
 
 
+def _sharing(path: Path, h: Path):
+    """The lock on a manifest's folder, held while a manifest there is set aside, written, put back, or
+    checked and removed. Browser folders are shared with installs for other data folders, which hold their
+    own data folder's lock, not this one's; without this, one could write the manifest between another's
+    check and its removal. None for a file in the data folder (its own lock covers it; locking it again
+    would wait on ourselves) or in a folder that is not there. Never held two at a time."""
+    folder = path.parent
+    if path.name != f"{HOST_NAME}.json" or not os.path.isdir(folder) \
+            or os.path.realpath(folder) in (os.path.realpath(h), os.path.realpath(_wrapper(h).parent)):
+        return contextlib.nullcontext()
+    return _holding(folder)
+
+
 JOURNAL = "install.journal"  # in the data folder while an install has files set aside or written
 
 
@@ -179,6 +192,10 @@ class _Undo:
         _write(self._journal, json.dumps(data) + "\n", 0o600)
 
     def write(self, path: Path, text: str, mode: int) -> None:
+        with _sharing(path, self._journal.parent):
+            self._write_held(path, text, mode)
+
+    def _write_held(self, path: Path, text: str, mode: int) -> None:
         first = path not in self._aside
         if first:
             if path.is_dir() and not path.is_symlink():  # a folder could be set aside but never removed after
@@ -247,7 +264,8 @@ class _Undo:
             if aside is not None and not os.path.lexists(aside):
                 continue  # never moved aside (the move itself failed): the original is where it was
             try:
-                self._put_back(path, aside)
+                with _sharing(path, self._journal.parent):
+                    self._put_back(path, aside)
             except OSError as e:
                 problems.append(self._problem(path, e))
         if problems:
@@ -354,19 +372,20 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                 os.unlink(aside)
                 say(f"finished an interrupted install: removed {aside}, the original of {path}")
             elif step == "remove":
-                if not os.path.lexists(path):
-                    continue
-                owner = _written_here(path, h)
-                if isinstance(owner, OSError):
-                    raise owner
-                if owner:
-                    os.unlink(path)
-                    say(f"rolled back an interrupted install: removed {path}, which it had written")
-                else:
-                    say(f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
-                        "so another install has written it since")
+                with _sharing(path, h):  # checked and removed with no install for another data folder between
+                    if not os.path.lexists(path):
+                        continue
+                    owner = _written_here(path, h)
+                    if isinstance(owner, OSError):
+                        raise owner
+                    if owner:
+                        os.unlink(path)
+                say(f"rolled back an interrupted install: removed {path}, which it had written" if owner else
+                    f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
+                    "so another install has written it since")
             else:
-                _Undo._put_back(path, aside)
+                with _sharing(path, h):
+                    _Undo._put_back(path, aside)
                 say(f"rolled back an interrupted install: put back {path}")
         except OSError as e:
             if step == "put back":
@@ -530,18 +549,19 @@ def uninstall_host(
         removed = []
         for d in _manifest_dirs(browsers, extra_dirs):
             target = d / f"{HOST_NAME}.json"
-            if not target.exists():
-                continue
-            uses = _uses_wrapper(target, wrapper)
+            with _sharing(target, h):  # checked and removed with no install for another data folder between
+                if not target.exists():
+                    continue
+                uses = _uses_wrapper(target, wrapper)
+                if uses is True:
+                    target.unlink()
             if isinstance(uses, OSError):
                 unreadable[target] = uses
-                continue
-            if not uses:
+            elif not uses:
                 if on_kept is not None:
                     on_kept(target)
-                continue
-            target.unlink()
-            removed.append(target)
+            else:
+                removed.append(target)
         # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
         # (an older relay.json has no record).
         known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]

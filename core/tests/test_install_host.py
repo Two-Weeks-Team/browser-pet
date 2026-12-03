@@ -1065,3 +1065,62 @@ def test_scratch_files_in_a_shared_folder_are_removed_only_when_they_are_this_in
     assert rc == 0, err
     assert not mine.exists() and str(mine) in err
     assert in_flight.exists() and just_made.exists()
+
+
+_INSTALL_SAYING_EACH_LOCK = r"""
+import contextlib, sys
+from pathlib import Path
+from memex_in_browser import install_host as ih
+
+real_holding = ih._holding
+
+
+@contextlib.contextmanager
+def holding(folder):
+    print("holding", Path(folder), flush=True)  # about to wait for it
+    with real_holding(folder):
+        yield
+
+
+ih._holding = holding
+h, shared = Path(sys.argv[1]), Path(sys.argv[2])
+ih.install_host(extension_id="c" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[shared],
+                launch=["/usr/bin/true"])
+print("done", flush=True)
+"""
+
+
+def test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_folder(tmp_path, monkeypatch, capsys):
+    h, other, a, shared = tmp_path / "h", tmp_path / "other-h", tmp_path / "nm-a", tmp_path / "nm-shared"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(shared), "new manifest written"],
+                            capture_output=True)
+    assert killed.returncode == -9, killed.stderr  # shared's manifest is this install's, and is to be removed
+    target = shared / f"{HOST_NAME}.json"
+    real_written_here = ih._written_here
+    seen, other_install = [], []
+
+    def written_here(path, h_):
+        owner = real_written_here(path, h_)
+        if Path(path) == target:
+            seen.append(owner)
+        if len(seen) == 2 and not other_install:  # the removal's own check: another install starts right now
+            p = subprocess.Popen([sys.executable, "-c", _INSTALL_SAYING_EACH_LOCK, str(other), str(shared)],
+                                 stdout=subprocess.PIPE, text=True)
+            other_install.append(p)
+            for line in p.stdout:  # until it waits for the shared folder, or (with no such lock) is finished
+                if line.split(" ", 1)[0] == "holding" and os.path.realpath(line.split(" ", 1)[1].strip()) \
+                        == os.path.realpath(shared):
+                    break
+        return owner
+
+    monkeypatch.setattr(ih, "_written_here", written_here)
+    monkeypatch.setenv("MIB_HOME", str(h))
+    rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert seen == [True, True] and other_install
+    assert other_install[0].wait(20) == 0
+    assert json.loads(target.read_text())["path"] == str(other / "bin" / "mib-relay"), \
+        "the other data folder's manifest, written between the check and the removal, was removed"
