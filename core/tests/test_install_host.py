@@ -156,6 +156,40 @@ def test_a_known_browser_folder_still_holding_our_manifest_keeps_the_relay(tmp_p
     assert not (h / "bin" / "mib-relay").exists()
 
 
+
+def test_a_manifest_that_cannot_be_read_keeps_the_shared_relay(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    h = tmp_path / "h"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=("chrome", "chromium"), launch=())
+    chrome = Path(os.path.expanduser(ih.BROWSER_DIRS["chrome"])) / f"{HOST_NAME}.json"
+    chrome.chmod(0)  # Chrome's manifest cannot be read for now; it may still be ours
+    unreadable = []
+    try:
+        uninstall_host(h=h, browsers=("chromium",), on_unreadable=lambda p, e: unreadable.append(p))
+    finally:
+        chrome.chmod(0o644)
+    assert (h / "bin" / "mib-relay").exists() and (h / "relay.json").exists()
+    assert unreadable == [chrome]
+    assert str(chrome) in json.loads((h / "relay.json").read_text())["manifests"]
+
+
+def test_the_cli_says_which_manifest_it_could_not_read(tmp_path, monkeypatch, capsys):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    for d in (a, b):
+        assert ih.main(["install", "--browser", "none", "--extra-dir", str(d), "--extension-id", "a" * 32,
+                        "--launch-json", "[]"]) == 0
+    other = b / f"{HOST_NAME}.json"
+    other.chmod(0)
+    capsys.readouterr()
+    try:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(a)])
+    finally:
+        other.chmod(0o644)
+    err = capsys.readouterr().err
+    assert rc != 0 and str(other) in err and "could not read" in err
+    assert (h / "bin" / "mib-relay").exists()
+
 def _cli(home: Path, mib_home: Path, cwd: Path, *args):
     env = dict(os.environ, HOME=str(home), MIB_HOME=str(mib_home))
     r = subprocess.run([sys.executable, "-m", "memex_in_browser.install_host", *args], env=env, cwd=cwd,

@@ -242,11 +242,14 @@ def _recorded_manifests(h: Path) -> list[str]:
     return [m for m in found if isinstance(m, str)] if isinstance(found, list) else []
 
 
-def _uses_wrapper(manifest: Path, wrapper: Path) -> bool:
+def _uses_wrapper(manifest: Path, wrapper: Path) -> bool | OSError:
+    """Whether the manifest points at this wrapper, or the error when it is there but cannot be read."""
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return False
+    except OSError as e:
+        return e
     path = data.get("path") if isinstance(data, dict) else None
     # Compared as real paths: the same data folder reached through a symlink is the same wrapper.
     return isinstance(path, str) and os.path.realpath(path) == os.path.realpath(wrapper)
@@ -258,10 +261,13 @@ def uninstall_host(
     browsers: Sequence[str] = ("chrome",),
     extra_dirs: Sequence[Path] = (),
     on_kept: Callable[[Path], None] | None = None,
+    on_unreadable: Callable[[Path, OSError], None] | None = None,
 ) -> list[Path]:
     """Remove the chosen manifests that point at this data folder's wrapper; remove the shared wrapper and
     relay.json only when none is left. A manifest that points elsewhere (another MIB_HOME) is kept and
-    passed to on_kept."""
+    passed to on_kept. A manifest that cannot be read is kept and counts as still using the wrapper (it
+    may), and is passed to on_unreadable with the error."""
+    unreadable: dict[Path, OSError] = {}
     h = Path(h).absolute()
     wrapper = _wrapper(h)
     with _holding(h) if h.is_dir() else contextlib.nullcontext():
@@ -270,7 +276,11 @@ def uninstall_host(
             target = d / f"{HOST_NAME}.json"
             if not target.exists():
                 continue
-            if not _uses_wrapper(target, wrapper):
+            uses = _uses_wrapper(target, wrapper)
+            if isinstance(uses, OSError):
+                unreadable[target] = uses
+                continue
+            if not uses:
                 if on_kept is not None:
                     on_kept(target)
                 continue
@@ -279,7 +289,16 @@ def uninstall_host(
         # Manifests still using the wrapper: the ones install recorded, and any in the known browser folders
         # (an older relay.json has no record).
         known = [Path(os.path.expanduser(d)) / f"{HOST_NAME}.json" for d in BROWSER_DIRS.values()]
-        left = sorted({str(m) for m in [*map(Path, _recorded_manifests(h)), *known] if _uses_wrapper(m, wrapper)})
+        left = []
+        for m in sorted({*map(Path, _recorded_manifests(h)), *known, *unreadable}):
+            uses = _uses_wrapper(m, wrapper)
+            if isinstance(uses, OSError):
+                unreadable.setdefault(m, uses)
+            if uses is not False:
+                left.append(str(m))
+        if on_unreadable is not None:
+            for m, e in unreadable.items():
+                on_unreadable(m, e)
         if left:
             try:
                 data = json.loads((h / "relay.json").read_text(encoding="utf-8"))
@@ -337,9 +356,16 @@ def main(argv: list[str] | None = None) -> int:
     def kept(p: Path) -> None:
         print(f"kept {p}: it belongs to another data folder, not {h}", file=sys.stderr)
 
-    for p in uninstall_host(h=h, browsers=browsers, extra_dirs=args.extra_dir, on_kept=kept):
+    unread: list[Path] = []
+
+    def unreadable(p: Path, e: OSError) -> None:
+        unread.append(p)
+        print(f"kept {p}: could not read it ({e}), so the relay it may use is kept too", file=sys.stderr)
+
+    for p in uninstall_host(h=h, browsers=browsers, extra_dirs=args.extra_dir, on_kept=kept,
+                            on_unreadable=unreadable):
         print(f"removed {p}")
-    return 0
+    return 1 if unread else 0
 
 
 if __name__ == "__main__":
