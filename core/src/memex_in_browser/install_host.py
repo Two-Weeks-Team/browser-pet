@@ -288,13 +288,17 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
             if aside is not None and os.path.lexists(aside):
                 steps.append((path, aside, "drop"))
         elif aside is None:
-            if os.path.lexists(path):
-                steps.append((path, aside, "remove"))
+            # Planned even when the file is not there now: the same file under another name (a folder and a
+            # link to it) can come back with a put-back that runs first. Skipped then if it is still gone.
+            steps.append((path, aside, "remove"))
         elif os.path.lexists(aside):
             steps.append((path, aside, "put back"))
         elif not os.path.lexists(path):
             blocked.append(f"the original of {path} is gone: it is neither there nor at {aside}")
-    for path, _, _ in steps:
+    refilled = {os.path.realpath(p.parent) for p, _, step in steps if step == "put back"}
+    for path, _, step in steps:
+        if step == "remove" and not os.path.lexists(path) and os.path.realpath(path.parent) not in refilled:
+            continue  # nothing there, and nothing put back in that folder to bring it back
         if not os.access(path.parent, os.W_OK | os.X_OK):
             blocked.append(f"{path.parent}, the folder of {path}, cannot be changed")
     record = f"; the record is kept at {journal}" if kept else ""
@@ -310,8 +314,9 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                 os.unlink(aside)
                 say(f"finished an interrupted install: removed {aside}, the original of {path}")
             elif step == "remove":
-                os.unlink(path)
-                say(f"rolled back an interrupted install: removed {path}, which it had written")
+                if os.path.lexists(path):
+                    os.unlink(path)
+                    say(f"rolled back an interrupted install: removed {path}, which it had written")
             else:
                 _Undo._put_back(path, aside)
                 say(f"rolled back an interrupted install: put back {path}")

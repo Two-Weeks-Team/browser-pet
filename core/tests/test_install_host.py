@@ -884,3 +884,68 @@ def test_a_folder_where_a_manifest_would_go_is_left_alone(tmp_path, monkeypatch,
         assert json.loads((h / "relay.json").read_text())["manifests"] == [str(good / f"{HOST_NAME}.json")]
     # The next run is not held up by it.
     assert ih.main([*args, "--extra-dir", str(good)]) == 0, capsys.readouterr().err
+
+
+_KILLED_SETTING_ASIDE_THE_SECOND = r"""
+import os, signal, sys
+from pathlib import Path
+from memex_in_browser import install_host as ih
+
+h, second = Path(sys.argv[1]), Path(sys.argv[2])
+real_move_aside = ih._Undo._move_aside
+
+
+def move_aside(path, aside):
+    real_move_aside(path, aside)
+    if Path(path).parent == second:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+ih._Undo._move_aside = staticmethod(move_aside)
+ih.install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(),
+                extra_dirs=[Path(a) for a in sys.argv[3:]], launch=["/usr/bin/false"])
+"""
+
+
+@pytest.mark.parametrize("then", ["install", "uninstall"])
+def test_a_rollback_removes_a_file_it_wrote_under_two_names(tmp_path, monkeypatch, capsys, then):
+    h, a, nm, link = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm", tmp_path / "nm-link"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    nm.mkdir()
+    link.symlink_to(nm, target_is_directory=True)
+    before = _tree(h, h / "bin", a, nm)
+    # The install writes nm's manifest (new), then finds the same file through the link and sets it aside.
+    killed = subprocess.run([sys.executable, "-c", _KILLED_SETTING_ASIDE_THE_SECOND, str(h), str(link), str(nm),
+                             str(link)], capture_output=True)
+    assert killed.returncode == -9, killed.stderr
+    assert not (nm / f"{HOST_NAME}.json").exists() and list(nm.glob(".*.orig"))
+    capsys.readouterr()
+    if then == "install":
+        rc = ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json",
+                      '["/usr/bin/true"]', "--extra-dir", str(a)])
+    else:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert _tree(h, h / "bin", a, nm) == before, "a file the interrupted install wrote is still there"
+
+
+def test_a_folder_with_nothing_to_undo_may_be_read_only(tmp_path, monkeypatch, capsys):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(b), "new manifest written"],
+                            capture_output=True)
+    assert killed.returncode == -9, killed.stderr
+    (b / f"{HOST_NAME}.json").unlink()  # gone already: the recovery has nothing to do in b
+    b.chmod(0o500)
+    try:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
+    finally:
+        b.chmod(0o700)
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert not (h / "install.journal").exists()
