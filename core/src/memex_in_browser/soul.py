@@ -6,7 +6,7 @@ import hashlib
 import os
 import string
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
@@ -36,6 +36,7 @@ class Soul:
     rules: Mapping[str, RuleConfig]
     persona: str
     version: str
+    source: str = field(default="", repr=False, compare=False)  # the exact text that parsed
 
 
 class SoulError(ValueError):
@@ -142,6 +143,7 @@ def _parse(text: str) -> Soul:
         rules=MappingProxyType(rules),
         persona=body.strip(),
         version=hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
+        source=text,
     )
 
 

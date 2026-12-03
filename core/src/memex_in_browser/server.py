@@ -18,7 +18,7 @@ from typing import Any
 
 from . import __version__
 from .arbiter import Candidate, Decision, Outcome, decide
-from .paths import db_path, device_id, lock_path, socket_path, soul_path
+from .paths import db_path, device_id, last_good_soul_path, lock_path, socket_path, soul_path
 from .protocol import MAX_FROM_EXTENSION, MAX_TO_EXTENSION, PROTOCOL, FrameTooLarge, encode, read_frame
 from .rules import Link, normalize_url
 from .soul import Soul, SoulError, ensure_soul, load_soul
@@ -135,10 +135,30 @@ class Core:
 
         self.soul_stat = self._stat()
         try:
-            return load_soul(self.soul_file)
+            soul = load_soul(self.soul_file)
         except Exception as e:  # noqa: BLE001 - a broken soul.md must not stop the core
             self.soul_error = _soul_error_text(e)
+        else:
+            self._remember(soul)
+            return soul
+        # soul.md is broken: use the last soul that parsed, and the bundled default only when there is none.
+        try:
+            return load_soul(last_good_soul_path(self.h))
+        except Exception:  # noqa: BLE001
             return parse_soul(default_soul_text())
+
+    def _remember(self, soul: Soul) -> None:
+        """Keep a private copy of a soul that parsed, so a restart with a broken file keeps its rules."""
+        path = last_good_soul_path(self.h)
+        tmp = path.with_suffix(".tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(soul.source)
+            os.replace(tmp, path)
+        except OSError as e:
+            print(f"core: cannot keep a copy of soul.md: {e}", file=sys.stderr)
 
     # soul watching
     async def check_soul(self) -> None:
@@ -152,6 +172,7 @@ class Core:
             self.soul_error = _soul_error_text(e)
             return
         self.soul_error = None
+        self._remember(soul)
         if soul.version != self.soul.version:
             self.soul = soul
             await self.broadcast({"type": "soul", "soul_name": soul.name})

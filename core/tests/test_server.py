@@ -426,3 +426,39 @@ def test_run_starts_with_broken_soul(tmp_home):
     finally:
         p.terminate()
         p.wait(5)
+
+
+FEED = {"rule": "feed_ready", "profile_id": "p0", "page_url": "https://a.example/feed",
+        "evidence_ids": ["event-1"], "facts": {"period": "테스트"}}
+
+
+async def test_restart_with_broken_soul_keeps_last_valid_soul(tmp_home):
+    from memex_in_browser.paths import last_good_soul_path
+
+    custom = default_soul_text().replace("name: 보리", "name: 콩").replace(
+        "feed_ready:\n    enabled: true", "feed_ready:\n    enabled: false")
+    assert custom != default_soul_text().replace("name: 보리", "name: 콩")
+    soul_path(tmp_home).write_text(custom, encoding="utf-8")
+    async with started(tmp_home):
+        d = await inject(tmp_home, FEED)
+        assert (d["outcome"], d["reason"]) == ("drop", "rule_disabled")
+    copy = last_good_soul_path(tmp_home)
+    assert copy.read_text(encoding="utf-8") == custom
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+    soul_path(tmp_home).write_text("broken\n", encoding="utf-8")
+    async with started(tmp_home):
+        st = await status(tmp_home)
+        assert st["soul_error"] and st["soul_name"] == "콩"
+        d = await inject(tmp_home, FEED)
+        assert (d["outcome"], d["reason"]) == ("drop", "rule_disabled")
+    assert copy.read_text(encoding="utf-8") == custom  # a broken file never replaces the copy
+
+
+async def test_reload_updates_last_valid_copy(core):
+    from memex_in_browser.paths import last_good_soul_path
+
+    text = default_soul_text().replace("name: 보리", "name: 밤")
+    soul_path(core).write_text(text, encoding="utf-8")
+    await _wait_status(core, lambda s: s["soul_name"] == "밤")
+    assert last_good_soul_path(core).read_text(encoding="utf-8") == text

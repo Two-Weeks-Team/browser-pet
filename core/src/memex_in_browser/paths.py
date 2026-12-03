@@ -46,6 +46,11 @@ def soul_path(h: Path) -> Path:
     return Path(h) / "soul.md"
 
 
+def last_good_soul_path(h: Path) -> Path:
+    """Copy of the last soul.md that parsed; used at start-up when soul.md is broken (mode 0600)."""
+    return Path(h) / "soul.last-good.md"
+
+
 def logs_dir(h: Path) -> Path:
     return _ensure_private_dir(Path(h) / "logs")
 
