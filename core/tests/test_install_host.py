@@ -861,3 +861,26 @@ def test_a_killed_install_is_recovered_through_another_path_to_its_data_folder(t
     assert err.count(scratch.name) == 1
     if then == "uninstall":
         assert _snapshot(wrapper) == before
+
+
+@pytest.mark.parametrize("dirs", ["only that folder", "after a folder that works"])
+def test_a_folder_where_a_manifest_would_go_is_left_alone(tmp_path, monkeypatch, capsys, dirs):
+    h, good, bad = tmp_path / "h", tmp_path / "nm-good", tmp_path / "nm-bad"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    in_the_way = bad / f"{HOST_NAME}.json"
+    in_the_way.mkdir(parents=True)
+    (in_the_way / "keep.txt").write_text("someone else's\n")
+    extra = [bad] if dirs == "only that folder" else [good, bad]
+    args = ["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]"]
+    rc = ih.main([*args, *(x for d in extra for x in ("--extra-dir", str(d)))])
+    err = capsys.readouterr().err
+    assert rc == 1 and str(in_the_way) in err, err
+    assert in_the_way.is_dir() and (in_the_way / "keep.txt").read_text() == "someone else's\n"
+    assert sorted(p.name for p in bad.iterdir()) == [in_the_way.name]  # nothing set aside next to it
+    assert not (h / "install.journal").exists()
+    if dirs == "only that folder":
+        assert not (h / "relay.json").exists() and not (h / "bin" / "mib-relay").exists()
+    else:
+        assert json.loads((h / "relay.json").read_text())["manifests"] == [str(good / f"{HOST_NAME}.json")]
+    # The next run is not held up by it.
+    assert ih.main([*args, "--extra-dir", str(good)]) == 0, capsys.readouterr().err
