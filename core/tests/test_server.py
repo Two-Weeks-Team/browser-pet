@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -624,15 +624,20 @@ async def test_input_age_counts_the_grace_from_the_real_input(core_grace):
 
 
 
-async def test_a_late_trailing_report_never_moves_the_last_input_back(core_grace):
+async def test_a_late_trailing_report_never_moves_the_last_input_back(tmp_home):
     # Frame B reports a fresh input; frame A's trailing report for an older input arrives after it.
-    a = await ext(core_grace, "p0", tabs=[(1, "https://a.example/x")])
-    await a.send({"type": "input", "tab_id": 1})
-    await a.send({"type": "input", "tab_id": 1, "age_ms": 250})
-    await asyncio.sleep(0.15)
-    d = await inject(core_grace, revisit())
-    assert (d["outcome"], d["reason"]) == ("defer", "typing")
-    await a.close()
+    # The core's clock is the test's, so a slow machine cannot let the 0.3 s grace run out on its own.
+    now = [datetime.now(timezone.utc)]
+    async with started(tmp_home, soul_poll_s=0.1, typing_grace_s=0.3, clock=lambda: now[0]):
+        a = await ext(tmp_home, "p0", tabs=[(1, "https://a.example/x")])
+        await a.send({"type": "input", "tab_id": 1})
+        await a.send({"type": "input", "tab_id": 1, "age_ms": 250})
+        await a.send({"type": "get_log", "limit": 1, "req_id": "after-inputs"})
+        assert (await a.recv_answer())["req_id"] == "after-inputs"  # both reports are in
+        now[0] += timedelta(milliseconds=150)  # 150 ms after the fresh input, 400 ms after the old one
+        d = await inject(tmp_home, revisit())
+        assert (d["outcome"], d["reason"]) == ("defer", "typing")
+        await a.close()
 
 @pytest.mark.parametrize("age", [-500, "250", True, float("nan"), 10_000])
 async def test_input_age_out_of_range_never_ends_typing_early(core_grace, age):
