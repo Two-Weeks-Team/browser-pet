@@ -188,9 +188,9 @@ def every_candidate_a_dot(env: Env):
     path = soul_path(env.h)
     before = path.read_text(encoding="utf-8")
     v0 = status(env)["soul_version"]
-    path.write_text(before.replace("max_per_hour: 3", "max_per_hour: 0"), encoding="utf-8")
-    assert wait(lambda: status(env)["soul_version"] != v0, 5, 0.05), "soul.md was not reloaded"
-    try:
+    try:  # the write and the reload check are inside, so a slow reload still gets soul.md put back
+        path.write_text(before.replace("max_per_hour: 3", "max_per_hour: 0"), encoding="utf-8")
+        assert wait(lambda: status(env)["soul_version"] != v0, 5, 0.05), "soul.md was not reloaded"
         yield
     finally:
         path.write_text(before, encoding="utf-8")
