@@ -137,3 +137,17 @@ def test_hourly_cap_within_range_accepted(hour):
 def test_format_must_be_the_integer_1(value):
     with pytest.raises(SoulError, match="format"):
         parse_soul(DEFAULT_TEXT.replace("format: 1", f"format: {value}"))
+
+
+# --- CodeRabbit review ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("old,new", [
+    ("max_per_hour: 3\n", "max_per_hour: 3\nmax_per_hour: 1\n"),
+    ("quiet_sites: []\n", "quiet_sites: [private.example]\nquiet_sites: []\n"),
+    ("    enabled: true\n    template: \"이 페이지는", "    enabled: true\n    enabled: false\n    template: \"이 페이지는"),
+])
+def test_duplicate_keys_are_soul_errors(old, new):
+    assert old in DEFAULT_TEXT
+    with pytest.raises(SoulError, match="duplicate key"):
+        parse_soul(DEFAULT_TEXT.replace(old, new, 1))

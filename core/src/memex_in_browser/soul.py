@@ -43,6 +43,30 @@ class SoulError(ValueError):
     """soul.md is unreadable or invalid. The message names the place and the key."""
 
 
+class _DuplicateKey(Exception):
+    def __init__(self, key: object, line: int) -> None:
+        super().__init__(key, line)
+        self.key, self.line = key, line
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a key repeated in one mapping (YAML would keep only the last value)."""
+
+    def construct_mapping(self, node, deep=False):  # type: ignore[override]
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    hashable = key in seen
+                except TypeError:
+                    continue  # unhashable keys fail in the base class with its own error
+                if hashable:
+                    raise _DuplicateKey(key, key_node.start_mark.line)
+                seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def _split_front_matter(text: str) -> tuple[str, str]:
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != "---":
@@ -102,7 +126,9 @@ def parse_soul(text: str) -> Soul:
 def _parse(text: str) -> Soul:
     front, body = _split_front_matter(text)
     try:
-        data = yaml.safe_load(front)
+        data = yaml.load(front, Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
+    except _DuplicateKey as e:
+        raise SoulError(f"soul.md line {e.line + 2}: duplicate key {e.key!r}; keep one") from e
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         where = f" line {mark.line + 2}" if mark is not None else ""
