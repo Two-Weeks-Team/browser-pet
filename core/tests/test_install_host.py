@@ -720,9 +720,10 @@ def test_a_journal_of_an_unexpected_shape_changes_nothing(tmp_path, monkeypatch,
     assert sorted(p.name for p in work.iterdir()) == [".mib-relay.0123456789ab.orig", "victim.txt"]
 
 
-def test_an_entry_outside_this_install_is_never_recorded(tmp_path):
+def test_an_entry_outside_this_install_is_never_recorded(tmp_path, monkeypatch):
     h = tmp_path / "h"
     (h / "bin").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)  # where the relative path would land if it were written
     undo = ih._Undo(h / "install.journal")
     with pytest.raises(ih.UnexpectedFile, match="install.journal"):
         undo.write(Path("victim.txt"), "x", 0o600)
