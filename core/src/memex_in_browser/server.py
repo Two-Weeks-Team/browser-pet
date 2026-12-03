@@ -87,7 +87,7 @@ def _candidate(raw: Any) -> Candidate:
         rule=str(raw.get("rule", "")),
         profile_id=str(raw.get("profile_id", "")),
         page_url=str(raw.get("page_url", "")),
-        evidence_ids=tuple(str(e) for e in ids),
+        evidence_ids=tuple(ids),  # kept as received; the arbiter accepts non-empty strings only
         facts=facts,
     )
 

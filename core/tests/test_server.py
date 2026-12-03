@@ -357,3 +357,13 @@ def test_status_when_not_running(tmp_home):
     env = dict(os.environ, MIB_HOME=str(tmp_home))
     r = subprocess.run([*CORE, "status"], env=env, capture_output=True, text=True)
     assert r.returncode == 1 and "not running" in r.stderr
+
+
+@pytest.mark.parametrize("ids", [[None], [1], [""], ["e1", None]])
+async def test_non_string_evidence_dropped_and_logged_as_received(core, ids):
+    cand = dict(revisit(), evidence_ids=ids)
+    d = await inject(core, cand)
+    assert (d["outcome"], d["reason"]) == ("drop", "no_evidence")
+    row = sqlite3.connect(db_path(core)).execute(
+        "SELECT evidence_ids FROM utterance_log WHERE id=?", (d["utterance_id"],)).fetchone()
+    assert json.loads(row[0]) == ids

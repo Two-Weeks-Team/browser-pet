@@ -118,13 +118,14 @@ class Store:
         profile_id: str,
         page_url: str,
         rule: str,
-        evidence_ids: Sequence[str],
+        evidence_ids: Sequence[object],
         outcome: str,
         reason: str,
         text: str | None,
         links: Sequence[Link],
     ) -> int:
-        ids = [str(e) for e in evidence_ids]
+        ids = list(evidence_ids)  # logged exactly as received, even when they are not valid ids
+        key_parts = [e if isinstance(e, str) else json.dumps(e, sort_keys=True) for e in ids]
         cur = self._db.execute(
             "INSERT INTO utterance_log (ts, device_id, profile_id, page_key, rule, evidence_ids, evidence_key, "
             "outcome, reason, text, links) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -135,7 +136,7 @@ class Store:
                 normalize_url(page_url),
                 rule,
                 json.dumps(ids, ensure_ascii=False),
-                evidence_key(rule, ids),
+                evidence_key(rule, key_parts),
                 str(outcome),
                 reason,
                 text,

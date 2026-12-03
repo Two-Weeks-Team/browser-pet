@@ -187,3 +187,9 @@ def test_template_value_with_braces_is_literal(soul, history):
 def test_javascript_page_url_gets_no_link(soul, history):
     d = run(valid_revisit(page="javascript:alert(1)"), soul, history)
     assert d.links == ()
+
+
+@pytest.mark.parametrize("ids", [(None,), (1,), ("",), ("  ",), ("e1", None), ("e1", 2), ({"id": "e1"},), (["e1"],)])
+def test_3_evidence_ids_must_be_non_empty_strings(soul, history, ids):
+    d = run(replace(valid_revisit(), evidence_ids=ids), soul, history)
+    assert (d.outcome, d.reason) == (Outcome.DROP, "no_evidence")

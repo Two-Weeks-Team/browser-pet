@@ -25,7 +25,7 @@ class Candidate:
     rule: str
     profile_id: str
     page_url: str
-    evidence_ids: tuple[str, ...]
+    evidence_ids: tuple[Any, ...]  # as received; only non-empty strings count as evidence
     facts: Mapping[str, Any]
 
 
@@ -68,8 +68,8 @@ def decide(c: Candidate, *, now: datetime, typing: bool, soul: Soul, history: Hi
     cfg = soul.rules.get(c.rule)
     if cfg is None or not cfg.enabled:
         return Decision(Outcome.DROP, "rule_disabled")
-    ids = tuple(str(e) for e in c.evidence_ids if str(e).strip())
-    if not ids:
+    ids = tuple(c.evidence_ids)
+    if not ids or not all(isinstance(e, str) and e.strip() for e in ids):
         return Decision(Outcome.DROP, "no_evidence")
     try:
         values = template_vars(c.rule, c.facts, now)
