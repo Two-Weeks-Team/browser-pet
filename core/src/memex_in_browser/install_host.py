@@ -137,7 +137,9 @@ def _uses_wrapper(manifest: Path, wrapper: Path) -> bool:
         data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(data, dict) and data.get("path") == str(wrapper)
+    path = data.get("path") if isinstance(data, dict) else None
+    # Compared as real paths: the same data folder reached through a symlink is the same wrapper.
+    return isinstance(path, str) and os.path.realpath(path) == os.path.realpath(wrapper)
 
 
 def uninstall_host(

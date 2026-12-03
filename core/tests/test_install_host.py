@@ -206,3 +206,14 @@ def test_a_failed_install_still_records_the_manifests_it_wrote(tmp_path):
     uninstall_host(h=h, browsers=(), extra_dirs=[a])
     assert (h / "bin" / "mib-relay").exists()
 
+
+
+def test_the_same_data_folder_through_a_symlink_is_the_same_wrapper(tmp_path):
+    real, link = tmp_path / "real", tmp_path / "link"
+    a, b = tmp_path / "nm-a", tmp_path / "nm-b"
+    install_host(extension_id="a" * 32, h=real, python=Path(sys.executable), browsers=(), extra_dirs=[a, b],
+                 launch=())
+    link.symlink_to(real, target_is_directory=True)
+    removed = uninstall_host(h=link, browsers=(), extra_dirs=[a])
+    assert [p.name for p in removed] == [f"{HOST_NAME}.json"] and not (a / f"{HOST_NAME}.json").exists()
+    assert (b / f"{HOST_NAME}.json").exists() and (real / "bin" / "mib-relay").exists()
