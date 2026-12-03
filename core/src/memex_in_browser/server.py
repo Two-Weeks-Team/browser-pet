@@ -26,6 +26,7 @@ from .soul import Soul, SoulError, ensure_soul, load_soul
 from .store import LogRow, Store
 
 LOG_LIMIT_MAX = 500
+SQLITE_INT_MAX = 2**63 - 1
 LOG_IDS_MAX = 50  # rows the side panel may ask for by id, besides the recent ones
 LOG_REPLY_BUDGET = MAX_TO_EXTENSION - 64 * 1024  # bytes of rows in one get_log reply
 TYPING_GRACE_S = 2.0  # typing counts for this long after the last input report
@@ -43,10 +44,10 @@ def _input_age_ms(value: Any) -> int | None:
 
 
 def _log_ids(value: Any) -> list[int]:
-    """The row ids a get_log asks for: positive integers, each once, at most LOG_IDS_MAX."""
+    """The row ids a get_log asks for: positive integers SQLite can hold, each once, at most LOG_IDS_MAX."""
     if not isinstance(value, list):
         return []
-    ids = [v for v in value if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+    ids = [v for v in value if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= SQLITE_INT_MAX]
     return list(dict.fromkeys(ids))[:LOG_IDS_MAX]
 
 
@@ -423,21 +424,30 @@ class Core:
                 limit = max(0, min(int(msg.get("limit", 50)), LOG_LIMIT_MAX))
             except (TypeError, ValueError):
                 limit = 50
-            # Rows asked for by id (what a pressed dot stands for) come first, marked, besides the recent ones.
-            picked = self.store.log_by_ids(conn.profile_id, _log_ids(msg.get("ids")))
-            first = {r.id for r in picked}
-            recent = [r for r in self.store.recent_log(conn.profile_id, limit) if r.id not in first]
-            rows, size, truncated = [], 0, False
-            for r in [*picked, *recent]:  # each part newest first
-                row = _row_json(r)
-                if r.id in first:
-                    row["picked"] = True
-                row_size = len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 1
-                if size + row_size > LOG_REPLY_BUDGET:  # a row that does not fit is left out, the rest go
-                    truncated = True
-                    continue
-                size += row_size
-                rows.append(row)
+            try:
+                # Rows asked for by id (what a pressed dot stands for) come first, marked, besides the recent ones.
+                picked = self.store.log_by_ids(conn.profile_id, _log_ids(msg.get("ids")))
+                first = {r.id for r in picked}
+                recent = [r for r in self.store.recent_log(conn.profile_id, limit) if r.id not in first]
+                rows, size, truncated = [], 0, False
+                for r in [*picked, *recent]:  # each part newest first
+                    row = _row_json(r)
+                    if r.id in first:
+                        row["picked"] = True
+                    row_size = len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 1
+                    if size + row_size > LOG_REPLY_BUDGET:  # a row that does not fit is left out, the rest go
+                        truncated = True
+                        continue
+                    size += row_size
+                    rows.append(row)
+            except Exception as e:  # a failed read still answers this request, so the panel is not left waiting
+                print(f"core: 'get_log' failed: {type(e).__name__}: {e}", file=sys.stderr)
+                err = {"type": "error", "code": "internal_error",
+                       "message": f"could not read the log: {type(e).__name__}"}
+                if "req_id" in msg:
+                    err["req_id"] = msg["req_id"]
+                await conn.send(err)
+                return
             reply = {"type": "log", "rows": rows}
             if truncated:
                 reply["truncated"] = True

@@ -89,6 +89,16 @@ class Client:
             if msg["type"] == type_:
                 return msg
 
+    async def recv_answer(self, timeout=5.0):
+        """The next log or error reply, past pushes such as cat_state."""
+        deadline = time.monotonic() + timeout
+        while True:
+            msg = await self.recv(max(0.01, deadline - time.monotonic()))
+            if msg is None:
+                raise EOFError
+            if msg["type"] in ("log", "error"):
+                return msg
+
     async def close(self):
         self.w.close()
         try:
@@ -683,6 +693,31 @@ async def test_get_log_puts_the_rows_asked_for_by_id_first_besides_the_recent_on
     again = (await a.recv_type("log"))["rows"]
     assert [r["id"] for r in again] == [rows[2]["id"], rows[3]["id"], rows[4]["id"]]
     assert again[0]["picked"] is True
+    await a.close()
+
+
+async def test_get_log_ignores_ids_outside_the_sqlite_integer_range(core):
+    row = await inject(core, revisit(page="https://a.example/one", ev="one"))
+    a = await ext(core, "p0")
+    await a.send({"type": "get_log", "limit": 0, "ids": [row["utterance_id"], 2**63, -(2**63) - 1],
+                  "req_id": "r1"})
+    reply = await a.recv_answer()
+    assert reply["type"] == "log" and reply["req_id"] == "r1"
+    assert [(r["id"], r.get("picked")) for r in reply["rows"]] == [(row["utterance_id"], True)]
+    await a.close()
+
+
+async def test_get_log_that_fails_answers_with_its_req_id(core, monkeypatch):
+    from memex_in_browser.store import Store
+
+    def boom(*_args, **_kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Store, "recent_log", boom)
+    a = await ext(core, "p0")
+    await a.send({"type": "get_log", "limit": 50, "req_id": "r9"})
+    reply = await a.recv_answer()
+    assert reply["type"] == "error" and reply["req_id"] == "r9" and reply["code"] == "internal_error"
     await a.close()
 
 
