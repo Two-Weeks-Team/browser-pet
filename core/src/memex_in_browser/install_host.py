@@ -254,18 +254,35 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
     files, relay_text = _journal_entries(journal, data)
     say = report or (lambda _: None)
     done = relay_text is not None and relay_now == relay_text
-    problems = []
+    # Every step is planned and checked before the first one is taken: a recovery that could only do part of
+    # its work changes nothing.
+    steps, blocked = [], []
     for path, aside in reversed(files):
+        if done:
+            if aside is not None and os.path.lexists(aside):
+                steps.append((path, aside, "drop"))
+        elif aside is None:
+            if os.path.lexists(path):
+                steps.append((path, aside, "remove"))
+        elif os.path.lexists(aside):
+            steps.append((path, aside, "put back"))
+        elif not os.path.lexists(path):
+            blocked.append(f"the original of {path} is gone: it is neither there nor at {aside}")
+    for path, _, _ in steps:
+        if not os.access(path.parent, os.W_OK | os.X_OK):
+            blocked.append(f"{path.parent}, the folder of {path}, cannot be changed")
+    if blocked:
+        raise RestoreError("; ".join(blocked) + f"; nothing was changed; the record is kept at {journal}")
+    problems = []
+    for path, aside, step in steps:
         try:
-            if done:
-                if aside is not None and os.path.lexists(aside):
-                    os.unlink(aside)
-                    say(f"finished an interrupted install: removed {aside}, the original of {path}")
-            elif aside is None:
-                if os.path.lexists(path):
-                    os.unlink(path)
-                    say(f"rolled back an interrupted install: removed {path}, which it had written")
-            elif os.path.lexists(aside):
+            if step == "drop":
+                os.unlink(aside)
+                say(f"finished an interrupted install: removed {aside}, the original of {path}")
+            elif step == "remove":
+                os.unlink(path)
+                say(f"rolled back an interrupted install: removed {path}, which it had written")
+            else:
                 _Undo._put_back(path, aside)
                 say(f"rolled back an interrupted install: put back {path}")
         except OSError as e:

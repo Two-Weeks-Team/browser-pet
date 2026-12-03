@@ -729,3 +729,44 @@ def test_an_entry_outside_this_install_is_never_recorded(tmp_path):
     with pytest.raises(ih.UnexpectedFile, match="install.journal"):
         undo.write(tmp_path / "victim.txt", "x", 0o600)
     assert not (h / "install.journal").exists() and not (tmp_path / "victim.txt").exists()
+
+
+def _tree(*dirs: Path) -> dict:
+    return {p: (p.read_bytes(), p.lstat().st_mode) for d in dirs if d.exists() for p in sorted(d.iterdir())
+            if not p.is_dir()}
+
+
+@pytest.mark.parametrize("blocked", ["a folder that cannot be changed", "an original that is missing"])
+@pytest.mark.parametrize("then", ["install", "uninstall"])
+def test_a_recovery_that_cannot_finish_changes_nothing(tmp_path, monkeypatch, capsys, blocked, then):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    point = "new manifest written" if blocked == "a folder that cannot be changed" else "wrapper set aside"
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(b), point], capture_output=True)
+    assert killed.returncode == -9, killed.stderr
+    if blocked == "a folder that cannot be changed":
+        stuck = b / f"{HOST_NAME}.json"
+        b.chmod(0o500)  # the new manifest there cannot be removed; the wrapper in h/bin could be put back
+    else:
+        [aside] = (h / "bin").glob(".mib-relay.*.orig")
+        aside.unlink()  # the wrapper was set aside and is gone from both places
+        stuck = h / "bin" / "mib-relay"
+    before = _tree(h, h / "bin", a, b)
+    assert (h / "install.journal") in before
+    capsys.readouterr()
+    try:
+        if then == "install":
+            rc = ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]",
+                          "--extra-dir", str(a)])
+        else:
+            rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(a)])
+        after = _tree(h, h / "bin", a, b)
+    finally:
+        if b.exists():
+            b.chmod(0o700)
+    err = capsys.readouterr().err
+    assert rc == 1, err
+    assert str(stuck) in err and "nothing was changed" in err and str(h / "install.journal") in err
+    assert after == before
