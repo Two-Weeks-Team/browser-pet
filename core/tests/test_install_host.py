@@ -789,6 +789,41 @@ def test_a_recovery_that_cannot_finish_changes_nothing(tmp_path, monkeypatch, ca
     assert after == before
 
 
+@pytest.mark.parametrize("then", ["install", "uninstall"])
+def test_a_recovery_that_cannot_take_a_folders_lock_changes_nothing(tmp_path, monkeypatch, capsys, then):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    wrapper, manifest = h / "bin" / "mib-relay", a / f"{HOST_NAME}.json"
+    installed = _snapshot(wrapper, manifest)
+    # Killed after both the wrapper and a's manifest were set aside and written: both are to be put back.
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(a), "new manifest written"],
+                            capture_output=True)
+    assert killed.returncode == -9, killed.stderr
+    before = _tree(h, h / "bin", a)
+    assert (h / "install.journal") in before and _snapshot(wrapper, manifest) != installed
+    monkeypatch.setattr(ih, "SHARED_WAIT", 0.2)
+    args = {"install": ["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json",
+                        '["/usr/bin/true"]', "--extra-dir", str(a)],
+            "uninstall": ["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")]}[then]
+    capsys.readouterr()
+    held = os.open(a, os.O_RDONLY)  # only the lock on a, the folder a put-back needs, is held elsewhere
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        rc = ih.main(args)
+        after = _tree(h, h / "bin", a)
+    finally:
+        os.close(held)
+    err = capsys.readouterr().err
+    assert rc == 1, err
+    assert f"'{a}'" in err and "nothing was changed" in err and str(h / "install.journal") in err
+    assert after == before  # the wrapper is not put back on its own
+    assert ih.main(args) == 0, capsys.readouterr().err  # once the folder is free, everything is put back
+    assert _snapshot(wrapper, manifest) == installed
+    assert not (h / "install.journal").exists() and not list(a.glob(".*.orig"))
+
+
 @pytest.mark.parametrize("left", ["by a killed install", "with no journal"])
 @pytest.mark.parametrize("then", ["install", "uninstall"])
 def test_the_next_run_removes_scratch_files_with_our_names_only(tmp_path, monkeypatch, capsys, left, then):

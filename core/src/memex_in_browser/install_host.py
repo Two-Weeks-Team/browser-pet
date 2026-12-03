@@ -122,16 +122,23 @@ def _sharing(path: Path, h: Path):
     checked and removed. Browser folders are shared with installs for other data folders, which hold their
     own data folder's lock, not this one's; without this, one could write the manifest between another's
     check and its removal. None for a file in the data folder (its own lock covers it; locking it again
-    would wait on ourselves) or in a folder that is not there. Never held two at a time. Any other folder is
+    would wait on ourselves) or in a folder that is not there. An install holds one at a time; a recovery
+    takes every one it needs, in one order, before it changes anything (_recover). Any other folder is
     locked, the data folder's bin/ included: another data folder's install can be pointed at it too.
     Waited for SHARED_WAIT seconds at most: the folder can be another data folder whose install holds it for
     its whole run, and that install can be waiting for this one's data folder. The waits are always for a
     manifest folder with a data folder held, so a bounded wait is enough for neither to wait for ever."""
+    folder = _shared_folder(path, h)
+    return contextlib.nullcontext() if folder is None else _holding(folder, SHARED_WAIT)
+
+
+def _shared_folder(path: Path, h: Path) -> Path | None:
+    """The folder _sharing locks for path, or None when it locks none."""
     folder = path.parent
     if path.name != f"{HOST_NAME}.json" or not os.path.isdir(folder) \
             or os.path.realpath(folder) == os.path.realpath(h):
-        return contextlib.nullcontext()
-    return _holding(folder, SHARED_WAIT)
+        return None
+    return folder
 
 
 JOURNAL = "install.journal"  # in the data folder while an install has files set aside or written
@@ -163,12 +170,13 @@ def _replaced_by_another(path: Path, h: Path) -> bool | OSError:
     return os.path.realpath(data["path"]) != os.path.realpath(_wrapper(h))
 
 
-def _put_back_unless_replaced(path: Path, aside: Path | None, h: Path) -> bool:
+def _put_back_unless_replaced(path: Path, aside: Path | None, h: Path, held: bool = False) -> bool:
     """Put the original back over what this install wrote, under the folder's lock. When an install for
     another data folder has written the manifest since (the folder was free between this install's steps),
     that one stays and the original goes, as that install had replaced it too: the files are as if this
-    install had not run. Returns whether the original was put back; raises when whose it is cannot be told."""
-    with _sharing(path, h):
+    install had not run. Returns whether the original was put back; raises when whose it is cannot be told.
+    held: the caller already holds the folder's lock."""
+    with contextlib.nullcontext() if held else _sharing(path, h):
         if path.name == f"{HOST_NAME}.json" and os.path.lexists(path):
             replaced = _replaced_by_another(path, h)
             if isinstance(replaced, OSError):
@@ -381,58 +389,73 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
         files, relay_text = _journal_entries(journal, data)
     say = report or (lambda _: None)
     done = relay_text is not None and relay_now == relay_text
-    # Every step is planned and checked before the first one is taken: a recovery that could only do part of
-    # its work changes nothing.
-    steps, blocked = [], []
-    places = [(h, JOURNAL), (h, "relay.json"), (_wrapper(h).parent, _wrapper(h).name),
-              *((p.parent, p.name) for p, _ in files)]
-    for (_, name), folder in {(os.path.realpath(f), n): f for f, n in reversed(places)}.items():
-        for p in _scratch(folder, name):  # one folder by two names is swept once
-            # A browser folder is shared with other data folders' installs, which hold their own locks, not
-            # this one: a manifest's scratch file there is removed only when it holds this install's manifest.
-            # One being written right now, or one still empty, is left alone.
-            owner = _written_here(p, h) if name == f"{HOST_NAME}.json" else True
-            if isinstance(owner, OSError):
-                blocked.append(f"could not read {p} to tell whether the interrupted install left it ({owner})")
-            elif owner:
-                steps.append((p, None, "scratch"))
-    for path, aside in reversed(files):
-        if done:
-            if aside is not None and os.path.lexists(aside):
-                steps.append((path, aside, "drop"))
-        elif aside is None:
-            # Planned even when the file is not there now: the same file under another name (a folder and a
-            # link to it) can come back with a put-back that runs first. Skipped then if it is still gone.
-            steps.append((path, aside, "remove"))
-            if os.path.lexists(path) and isinstance(owner := _written_here(path, h), OSError):
-                blocked.append(f"could not read {path} to tell whether the interrupted install wrote it ({owner})")
-        elif os.path.lexists(aside):
-            steps.append((path, aside, "put back"))
-            if path.name == f"{HOST_NAME}.json" and os.path.lexists(path) \
-                    and isinstance(why := _replaced_by_another(path, h), OSError):
-                blocked.append(f"could not tell whether {path} is still what the interrupted install wrote ({why})")
-        elif not os.path.lexists(path):
-            blocked.append(f"the original of {path} is gone: it is neither there nor at {aside}")
-    refilled = {os.path.realpath(p.parent) for p, _, step in steps if step == "put back"}
-    for path, _, step in steps:
-        if step == "remove" and not os.path.lexists(path) and os.path.realpath(path.parent) not in refilled:
-            continue  # nothing there, and nothing put back in that folder to bring it back
-        if not os.access(path.parent, os.W_OK | os.X_OK):
-            blocked.append(f"{path.parent}, the folder of {path}, cannot be changed")
     record = f"; the record is kept at {journal}" if kept else ""
-    if blocked:
-        raise RestoreError("; ".join(dict.fromkeys(blocked)) + f"; nothing was changed{record}")
-    problems = []
-    for path, aside, step in steps:
-        try:
-            if step == "scratch":
-                os.unlink(path)
-                say(f"removed {path}, a scratch file an interrupted install left")
-            elif step == "drop":
-                os.unlink(aside)
-                say(f"finished an interrupted install: removed {aside}, the original of {path}")
-            elif step == "remove":
-                with _sharing(path, h):  # checked and removed with no install for another data folder between
+    # The lock on every manifest folder a removal or put-back needs is taken first, in one order (by real
+    # path), and held until the end: a lock that cannot be taken in time stops the recovery before anything
+    # is checked or changed, instead of leaving it part done.
+    shared = {}
+    if not done:
+        for path, _ in files:
+            if (folder := _shared_folder(path, h)) is not None:
+                shared.setdefault(os.path.realpath(folder), folder)
+    with contextlib.ExitStack() as holding:
+        for real in sorted(shared):
+            try:
+                holding.enter_context(_holding(shared[real], SHARED_WAIT))
+            except OSError as e:
+                raise RestoreError(f"could not take the lock on {shared[real]} ({e}); nothing was changed"
+                                   f"{record}") from e
+        # Every step is planned and checked before the first one is taken: a recovery that could only do part of
+        # its work changes nothing.
+        steps, blocked = [], []
+        places = [(h, JOURNAL), (h, "relay.json"), (_wrapper(h).parent, _wrapper(h).name),
+                  *((p.parent, p.name) for p, _ in files)]
+        for (_, name), folder in {(os.path.realpath(f), n): f for f, n in reversed(places)}.items():
+            for p in _scratch(folder, name):  # one folder by two names is swept once
+                # A browser folder is shared with other data folders' installs, which hold their own locks, not
+                # this one: a manifest's scratch file there is removed only when it holds this install's manifest.
+                # One being written right now, or one still empty, is left alone.
+                owner = _written_here(p, h) if name == f"{HOST_NAME}.json" else True
+                if isinstance(owner, OSError):
+                    blocked.append(f"could not read {p} to tell whether the interrupted install left it ({owner})")
+                elif owner:
+                    steps.append((p, None, "scratch"))
+        for path, aside in reversed(files):
+            if done:
+                if aside is not None and os.path.lexists(aside):
+                    steps.append((path, aside, "drop"))
+            elif aside is None:
+                # Planned even when the file is not there now: the same file under another name (a folder and a
+                # link to it) can come back with a put-back that runs first. Skipped then if it is still gone.
+                steps.append((path, aside, "remove"))
+                if os.path.lexists(path) and isinstance(owner := _written_here(path, h), OSError):
+                    blocked.append(f"could not read {path} to tell whether the interrupted install wrote it ({owner})")
+            elif os.path.lexists(aside):
+                steps.append((path, aside, "put back"))
+                if path.name == f"{HOST_NAME}.json" and os.path.lexists(path) \
+                        and isinstance(why := _replaced_by_another(path, h), OSError):
+                    blocked.append(f"could not tell whether {path} is still what the interrupted install wrote ({why})")
+            elif not os.path.lexists(path):
+                blocked.append(f"the original of {path} is gone: it is neither there nor at {aside}")
+        refilled = {os.path.realpath(p.parent) for p, _, step in steps if step == "put back"}
+        for path, _, step in steps:
+            if step == "remove" and not os.path.lexists(path) and os.path.realpath(path.parent) not in refilled:
+                continue  # nothing there, and nothing put back in that folder to bring it back
+            if not os.access(path.parent, os.W_OK | os.X_OK):
+                blocked.append(f"{path.parent}, the folder of {path}, cannot be changed")
+        if blocked:
+            raise RestoreError("; ".join(dict.fromkeys(blocked)) + f"; nothing was changed{record}")
+        problems = []
+        for path, aside, step in steps:
+            try:
+                if step == "scratch":
+                    os.unlink(path)
+                    say(f"removed {path}, a scratch file an interrupted install left")
+                elif step == "drop":
+                    os.unlink(aside)
+                    say(f"finished an interrupted install: removed {aside}, the original of {path}")
+                elif step == "remove":
+                    # Its folder's lock is held: checked and removed with no install for another data folder between.
                     if not os.path.lexists(path):
                         continue
                     owner = _written_here(path, h)
@@ -440,24 +463,24 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                         raise owner
                     if owner:
                         os.unlink(path)
-                say(f"rolled back an interrupted install: removed {path}, which it had written" if owner else
-                    f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
-                    "so another install has written it since")
-            else:
-                if _put_back_unless_replaced(path, aside, h):
-                    say(f"rolled back an interrupted install: put back {path}")
+                    say(f"rolled back an interrupted install: removed {path}, which it had written" if owner else
+                        f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
+                        "so another install has written it since")
                 else:
-                    say(f"rolled back an interrupted install: kept {path}, which an install for another data "
-                        f"folder has written since, and removed the original it replaced ({aside})")
-        except OSError as e:
-            if step == "put back":
-                problems.append(f"could not put back {path} ({e}); the original is kept at {aside}")
-            else:
-                problems.append(f"could not remove {aside if step == 'drop' else path} ({e})")
-    if problems:
-        raise RestoreError("; ".join(problems) + record)
-    if kept:
-        journal.unlink()
+                    if _put_back_unless_replaced(path, aside, h, held=True):
+                        say(f"rolled back an interrupted install: put back {path}")
+                    else:
+                        say(f"rolled back an interrupted install: kept {path}, which an install for another data "
+                            f"folder has written since, and removed the original it replaced ({aside})")
+            except OSError as e:
+                if step == "put back":
+                    problems.append(f"could not put back {path} ({e}); the original is kept at {aside}")
+                else:
+                    problems.append(f"could not remove {aside if step == 'drop' else path} ({e})")
+        if problems:
+            raise RestoreError("; ".join(problems) + record)
+        if kept:
+            journal.unlink()
 
 
 def install_host(
