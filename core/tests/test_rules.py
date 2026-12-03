@@ -89,7 +89,7 @@ def test_render_and_registry():
 
 
 def test_evidence_key_sorted():
-    assert evidence_key("revisit", ["b", "a"]) == "revisit|a,b"
+    assert evidence_key("revisit", ["b", "a"]) == 'revisit|["a","b"]'
 
 
 def test_day_difference_uses_local_calendar(monkeypatch):
@@ -110,3 +110,10 @@ def test_day_difference_uses_local_calendar(monkeypatch):
 def test_normalize_keeps_ipv6_brackets(url, key):
     assert normalize_url(url) == key
     assert normalize_url(key) == key
+
+
+def test_evidence_key_does_not_merge_ids_that_contain_commas():
+    from memex_in_browser.rules import evidence_key
+
+    assert evidence_key("revisit", ["a,b", "c"]) != evidence_key("revisit", ["a", "b,c"])
+    assert evidence_key("revisit", ["b", "a"]) == evidence_key("revisit", ["a", "b"])

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -82,7 +84,8 @@ def is_http_url(url: Any) -> bool:
 
 
 def evidence_key(rule: str, evidence_ids: Sequence[str]) -> str:
-    return rule + "|" + ",".join(sorted(evidence_ids))
+    """Order-free key for duplicate checks. JSON keeps ["a,b", "c"] and ["a", "b,c"] apart."""
+    return rule + "|" + json.dumps(sorted(evidence_ids), ensure_ascii=False, separators=(",", ":"))
 
 
 def _require(rule: str, facts: Mapping[str, Any]) -> RuleSpec:

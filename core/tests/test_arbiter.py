@@ -102,7 +102,7 @@ def test_6_duplicate(soul):
     h = FakeHistory(seen=True)
     d = run(valid_revisit(), soul, h)
     assert (d.outcome, d.reason) == (Outcome.DROP, "duplicate")
-    assert ("seen", "revisit", "revisit|e1", T0 - timedelta(hours=24)) in h.calls
+    assert ("seen", "revisit", 'revisit|["e1"]', T0 - timedelta(hours=24)) in h.calls
 
 
 def test_7_typing_defers(soul, history):
