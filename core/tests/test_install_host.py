@@ -648,6 +648,7 @@ _BAD_RELAY = {
     "launch holds a number": {"launch": ["/usr/bin/true", 1], "manifests": []},
     "no launch": {"manifests": []},
     "an unknown key": {"launch": [], "manifests": [], "extra": True},
+    "not UTF-8": b"\xff",
 }
 
 
@@ -662,6 +663,8 @@ def test_a_relay_json_of_an_unexpected_shape_changes_nothing(tmp_path, monkeypat
     if damage == "dangling link":
         relay.unlink()
         relay.symlink_to(tmp_path / "gone.json")
+    elif isinstance(_BAD_RELAY[damage], bytes):
+        relay.write_bytes(_BAD_RELAY[damage])
     else:
         relay.write_text(json.dumps(_BAD_RELAY[damage]))
     files = [relay, h / "bin" / "mib-relay", a / f"{HOST_NAME}.json"]
@@ -699,6 +702,7 @@ def _bad_journals(h: Path, a: Path, work: Path) -> dict[str, object]:
                                                 "relay": json.dumps({"launch": [], "manifests": ["x.json"]})},
         "an unknown key": {"files": [], "relay": None, "extra": True},
         "not an object": [],
+        "not UTF-8": b"\xff",
     }
 
 
@@ -717,7 +721,8 @@ def test_a_journal_of_an_unexpected_shape_changes_nothing(tmp_path, monkeypatch,
     (work / ".mib-relay.0123456789ab.orig").write_text("not ours either\n")
     monkeypatch.chdir(work)  # where a relative path in the journal would land
     journal = h / "install.journal"
-    journal.write_text(json.dumps(_bad_journals(h, a, work)[damage]))
+    bad = _bad_journals(h, a, work)[damage]
+    journal.write_bytes(bad) if isinstance(bad, bytes) else journal.write_text(json.dumps(bad))
     paths = [h / "relay.json", h / "bin" / "mib-relay", a / f"{HOST_NAME}.json", journal, *work.iterdir()]
     before = _snapshot(*paths)
     capsys.readouterr()

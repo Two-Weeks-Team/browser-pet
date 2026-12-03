@@ -576,7 +576,7 @@ def _read_config(h: Path) -> tuple[str, dict] | None:
         return None
     try:
         text = relay.read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:  # not UTF-8 is a file of another shape too
         raise UnexpectedFile(relay, f"could not read it: {e}") from e
     config = _parse_config(text)
     if isinstance(config, str):
