@@ -385,6 +385,7 @@ def _block_putting_back(monkeypatch, blocked: Path, times: int | None = None):
         return real(src, dst)
 
     monkeypatch.setattr(os, "rename", rename)
+    return left  # [0] once every blocked try has been used
 
 
 def test_a_rollback_that_cannot_put_a_file_back_says_which_and_where_the_original_is(tmp_path, monkeypatch):
@@ -407,17 +408,19 @@ def test_a_put_back_that_works_on_the_second_try_reports_the_write_error(tmp_pat
     h, a = tmp_path / "h", tmp_path / "nm-a"
     install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
                  launch=["/usr/bin/true"])
-    relay = h / "relay.json"
-    before = _snapshot(relay, a / f"{HOST_NAME}.json")
-    _fail_writing(monkeypatch, "relay.json")
-    _block_putting_back(monkeypatch, relay, times=1)  # the put-back right after the failed write fails once
+    manifest = a / f"{HOST_NAME}.json"
+    before = _snapshot(h / "relay.json", h / "bin" / "mib-relay", manifest)
+    _fail_writing(monkeypatch, manifest.name)
+    left = _block_putting_back(monkeypatch, manifest, times=1)  # the put-back right after the failed write fails once
     with pytest.raises(OSError) as e:
         install_host(extension_id="c" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
                      launch=["/usr/bin/false"])
+    assert left == [0], "the put-back was never blocked"
     assert not isinstance(e.value, ih.RestoreError), "every file is back, yet the error says one is not"
     assert e.value.errno == 28
     assert _snapshot(*before) == before
-    assert sorted(p.name for p in h.iterdir()) == ["bin", "relay.json"]  # no set-aside original left
+    assert sorted(p.name for p in a.iterdir()) == [manifest.name]  # no set-aside original left
+    assert sorted(p.name for p in (h / "bin").iterdir()) == ["mib-relay"]
 
 
 def test_the_cli_fails_when_a_rollback_cannot_put_a_file_back(tmp_path, monkeypatch, capsys):
@@ -532,3 +535,38 @@ def test_the_cli_install_fails_and_names_a_relay_json_it_cannot_read(tmp_path, m
     err = capsys.readouterr().err
     assert rc == 1 and str(relay) in err
     assert not (b / f"{HOST_NAME}.json").exists()
+
+
+def test_relay_json_is_replaced_in_one_step_and_never_missing(tmp_path, monkeypatch):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    relay = h / "relay.json"
+    old = relay.read_bytes()
+    seen = []
+    synced: list[int] = []
+    real_write, real_fsync, real_replace = ih._write, os.fsync, os.replace
+
+    def write(path, text, mode):
+        if Path(path) == relay:  # what a process killed at this moment would leave
+            seen.append((relay.exists(), relay.exists() and relay.read_bytes() == old))
+        return real_write(path, text, mode)
+
+    def fsync(fd):
+        synced.append(fd)
+        return real_fsync(fd)
+
+    def replace(src, dst):
+        if Path(dst) == relay:
+            seen.append(("synced before replace", bool(synced)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(ih, "_write", write)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[b],
+                 launch=["/usr/bin/true"])
+    assert seen == [(True, True), ("synced before replace", True)]
+    assert not list(h.glob(".relay.json.*"))
+    assert sorted(json.loads(relay.read_text())["manifests"]) == [str(a / f"{HOST_NAME}.json"),
+                                                                  str(b / f"{HOST_NAME}.json")]

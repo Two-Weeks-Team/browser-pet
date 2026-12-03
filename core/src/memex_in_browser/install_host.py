@@ -70,11 +70,14 @@ def _manifest_dirs(browsers: Sequence[str], extra_dirs: Sequence[Path]) -> list[
 
 def _write(path: Path, text: str, mode: int) -> None:
     # A scratch file of its own in the same folder: a file that happens to have a fixed scratch name is
-    # never written over.
+    # never written over. It is on disk before it replaces the file, so the path always holds either the
+    # old contents or the new ones.
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(name, mode)
         os.replace(name, path)
     except BaseException:
@@ -99,8 +102,9 @@ class RestoreError(OSError):
 
 
 class _Undo:
-    """Moves each file aside (renamed in its own folder) before this run writes it, so a failed install can
-    rename the original itself back: a symlink stays a symlink, and mode and extended attributes stay."""
+    """Moves each manifest and the wrapper aside (renamed in its own folder) before this run writes it, so a
+    failed install can rename the original itself back: a symlink stays a symlink, and mode and extended
+    attributes stay. relay.json is not one of them; it is only ever replaced in one step."""
 
     def __init__(self) -> None:
         self._aside: dict[Path, Path | None] = {}  # file -> its original set aside, None when it was new
@@ -222,9 +226,11 @@ def install_host(
                     raise  # nothing written, or a file not back yet: the whole install is put back as it was
                 failed = e  # the manifests already written are kept and recorded below
             # relay.json also records every manifest that uses this wrapper, so removing one browser keeps it.
+            # It is ours and only replaced in one step (never set aside): a run killed at any point leaves
+            # the old one or the new one. What it held before is in `recorded`.
             manifests = sorted({*recorded, *(str(t) for t in written)})
-            undo.write(h / "relay.json",
-                       json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
+            _write(h / "relay.json",
+                   json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
         except BaseException as e:
             problems = undo.restore()
             if problems:
