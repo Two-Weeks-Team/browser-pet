@@ -16,7 +16,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 219 passed |
+| `.venv/bin/pytest core/tests -q` | 223 passed |
 | `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
@@ -160,6 +160,19 @@ The review of `622001b` found one Important issue and two Minor ones. Each fix h
 | B1 | A rollback rewrote the old files' bytes, so a symlinked manifest became a plain file and the wrapper lost its extended attributes; a put-back that failed (a `.undo` path in the way) was ignored and left the failed request's manifest | Before a file is overwritten it is renamed aside to a unique name in its folder; a failed install removes the new file and renames the original back, and a successful one deletes the set-aside originals. A file that cannot be put back makes the install fail (`RestoreError`, CLI exit 1) naming the path and where its original is kept | `test_a_failed_install_puts_back_the_original_files_themselves`, `test_a_successful_install_leaves_no_set_aside_files`, `test_a_rollback_that_cannot_put_a_file_back_says_which_and_where_the_original_is`, `test_the_cli_fails_when_a_rollback_cannot_put_a_file_back` | symlink lost, extended attribute lost, failed request's origin left → symlink and attribute kept, old origin back; a blocked put-back: ignored → exit 1 with the path and the original's place |
 | B2 | An id above SQLite's integer range made the whole `get_log` fail, without its `req_id` | Ids outside 1 … 2^63−1 are dropped and the rest are looked up; a failed read answers `internal_error` with the `req_id` | `test_get_log_ignores_ids_outside_the_sqlite_integer_range`, `test_get_log_that_fails_answers_with_its_req_id` | valid id with `2**63`: `internal_error`, no `req_id` → `log` with the valid row |
 | B3 | Two windows of one profile shared one picked dot, so pressing a dot in one window changed the other window's panel | The pick is stored per window (`panel_ids:<windowId>`); each panel reads and follows only its own window's | `sw.test.js` panel-ids case, E2E `test_each_window_s_panel_lists_only_the_dot_pressed_in_that_window` | first window's panel after a dot pressed in the second: the second window's dot → still its own two dots |
+
+### CodeRabbit on `b9848d5`
+
+Six Minor comments. Five changed code and are each in their own commit, with a test or reproduction that failed first; the sixth is about a link to a file that comes from another pull request.
+
+| Comment | Fix | Tests |
+|---|---|---|
+| `CHANGELOG.md` links `docs/VERSIONING.md`, which this branch does not have | No change: the file comes with the open pull request that adds the versioning documents, and this branch takes it when that one is merged into `main` and `main` into this branch | — |
+| Each write used a fixed `<file>.tmp` scratch name, so a file that happened to have that name was written over and moved into place | Each write uses a new scratch file of its own (`mkstemp`) in the same folder | `test_install_leaves_a_file_that_happens_to_have_the_scratch_name_alone` |
+| Two installs of the same data folder could interleave, and one's rollback removed the wrapper the other had written | `install` and `uninstall` hold an `flock` on the data folder while they change its files; a second run waits | `test_an_install_or_uninstall_waits_while_another_holds_the_data_folder` (install and uninstall) |
+| When putting a file back right after its failed write did not work, `RestoreError` named a `.orig` path even after the final restore put the file back | The file stays in the undo list and the whole install is put back; `RestoreError` only for a file the final restore cannot put back, otherwise the write error | `test_a_put_back_that_works_on_the_second_try_reports_the_write_error` |
+| `test_a_late_trailing_report_never_moves_the_last_input_back` slept 150 ms against a 0.3 s grace, so a busy machine could fail a correct core | The test gives the core its own clock, waits for a reply on the same connection, then moves the clock 150 ms | the same test; with the never-move-back check removed it fails (`bubble`) |
+| `every_candidate_a_dot` wrote `max_per_hour: 0` and checked the reload before `try`, so a slow reload left the file at 0 | The write and the check are inside `try`; `finally` always puts `soul.md` back | a reproduction with a core that never reloads: file left at 0 → put back to 3 |
 
 ## Owner checks in a real Chrome
 
