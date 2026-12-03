@@ -93,3 +93,44 @@ test("a bubble that arrived while the cat was hidden is acknowledged when it is 
   gate.restore(8);
   assert.deepEqual(log, [["ack", 8], ["timer"]]);
 });
+
+// ---- holding the dismissal timer while the pointer or keyboard focus is in the bubble ----
+
+import { createBubbleHold } from "../lib/bubble_gate.js";
+
+function holdSetup() {
+  const log = [];
+  const hold = createBubbleHold({ pause: () => log.push("pause"), resume: () => log.push("resume") });
+  return { hold, log };
+}
+
+test("keyboard focus in the bubble holds the timer until focus leaves it", () => {
+  const { hold, log } = holdSetup();
+  hold.focusIn();
+  assert.equal(hold.held, true);
+  hold.focusOut(true); // moved to another link inside the bubble
+  assert.deepEqual(log, ["pause"]);
+  hold.focusOut(false);
+  assert.deepEqual(log, ["pause", "resume"]);
+  assert.equal(hold.held, false);
+});
+
+test("the pointer leaving does not resume the timer while focus is still inside", () => {
+  const { hold, log } = holdSetup();
+  hold.focusIn();
+  hold.pointerEnter();
+  hold.pointerLeave();
+  assert.deepEqual(log, ["pause", "pause"]);
+  hold.focusOut(false);
+  assert.deepEqual(log, ["pause", "pause", "resume"]);
+});
+
+test("focus leaving does not resume the timer while the pointer is over the bubble", () => {
+  const { hold, log } = holdSetup();
+  hold.pointerEnter();
+  hold.focusIn();
+  hold.focusOut(false);
+  assert.deepEqual(log, ["pause", "pause"]);
+  hold.pointerLeave();
+  assert.deepEqual(log, ["pause", "pause", "resume"]);
+});

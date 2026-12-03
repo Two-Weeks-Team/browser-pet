@@ -7,7 +7,7 @@
   globalThis.__mibCatLoaded = true;
 
   const url = (p) => chrome.runtime.getURL(p);
-  const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createBubbleGate }] = await Promise.all([
+  const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold }] = await Promise.all([
     import(url("lib/cat_state.js")),
     import(url("lib/bubble.js")),
     import(url("lib/bubble_gate.js")),
@@ -164,9 +164,20 @@
     }
   }
 
-  bubble.addEventListener("pointerenter", () => clearTimeout(timer));
-  bubble.addEventListener("pointerleave", () => {
-    if (state.name === "bubble") startBubbleTimer();
+  const hold = createBubbleHold({
+    pause: () => clearTimeout(timer),
+    resume: () => {
+      if (state.name === "bubble") startBubbleTimer();
+    },
+  });
+  bubble.addEventListener("pointerenter", () => hold.pointerEnter());
+  bubble.addEventListener("pointerleave", () => hold.pointerLeave());
+  bubble.addEventListener("focusin", () => hold.focusIn());
+  bubble.addEventListener("focusout", (e) => hold.focusOut(bubble.contains(e.relatedTarget)));
+  bubble.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || state.name !== "bubble") return;
+    cat.focus(); // the focused link is about to disappear with the bubble
+    dispatch({ type: "bubble_close" });
   });
 
   // ---- tab state (typing is reported by content/input.js) ----
