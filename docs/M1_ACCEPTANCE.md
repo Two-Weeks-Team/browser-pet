@@ -16,12 +16,12 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 204 passed |
+| `.venv/bin/pytest core/tests -q` | 207 passed |
 | `node --test 'extension/tests/*.test.js'` | 63 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
-| `.venv/bin/pytest e2e -q` | 16 passed in 52.9 s |
-| The same 16 E2E tests with the collected IDs reversed (`-p no:randomly`) | 16 passed in 50.8 s |
+| `.venv/bin/pytest e2e -q` | 17 passed |
+| The same E2E tests with the collected IDs reversed (`-p no:randomly`) | 17 passed |
 | `.venv/bin/pytest e2e/test_m1.py::test_core_restart_reconnects -q` | 1 passed (the restart test on its own) |
 | `scripts/build_app.sh` | exit 0, `codesign --verify --strict --deep`: ok |
 
@@ -125,6 +125,19 @@ The re-review of `f96b236` found six Important and five Minor issues. Each fix h
 | N6 | Typing tests shared profile A and its hourly cap with `test_c3` | The typing tests run in a fourth profile D and fill its cap first; `fill_hourly_cap` waits out typing left by an earlier test | the suite in collection order and in reverse | iframe, lapse, c3, typing order: 3 passed, 1 failed → 4 passed; whole suite reversed passes |
 | N7 | A core that never got ready was left running after the E2E fixture failed | The fixture registers the core's cleanup before waiting; `start_core` stops its child when the wait fails | `e2e/test_setup.py::test_a_core_that_never_gets_ready_is_stopped` | child alive → stopped |
 | N8 | A second `stop()` cleared the first one's flag, so `start()` ran a new core beside the old one | A stop under way is a `DispatchGroup`; a second stop and `start()` wait for it; `isRunning` stays true until the old core is gone | `testOverlappingStopsWaitForTheFirst`, `testStartDuringAStopWaitsForTheOldCore` | new core next to the old one → started after it exited |
+
+### CodeRabbit on `e7e4cd5`
+
+Six comments, all still valid; each code fix has a test that failed first.
+
+| Comment | Fix | Tests |
+|---|---|---|
+| A late trailing input report could move the last input time back | The core keeps the later of the two times | `test_a_late_trailing_report_never_moves_the_last_input_back` |
+| A failed install forgot the manifests it had already written | `relay.json` is written even when a later folder fails | `test_a_failed_install_still_records_the_manifests_it_wrote` |
+| A data folder reached through a symlink was not recognised as the same wrapper | Manifest and wrapper paths are compared as real paths | `test_the_same_data_folder_through_a_symlink_is_the_same_wrapper` |
+| The E2E teardown skipped uninstalling when keeping the logs failed | Uninstall runs in `finally` | `e2e/test_setup.py::test_the_host_is_uninstalled_even_when_keeping_the_logs_fails` |
+| `rm -rf "$MIB_HOME"` missed a folder given as `~/…` | The steps delete the folder `mib paths` prints | — |
+| A core started with `mib run` kept running after the app quit | The steps stop every core and check none is left before deleting the folder | — |
 
 ## Owner checks in a real Chrome
 
