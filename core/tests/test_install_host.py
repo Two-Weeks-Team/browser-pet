@@ -982,3 +982,61 @@ def test_a_rollback_leaves_a_manifest_it_did_not_write(tmp_path, monkeypatch, ca
     else:  # whose it is cannot be told: nothing is changed
         assert rc == 1 and str(theirs) in err and "nothing was changed" in err, err
         assert _tree(h, h / "bin", a, shared) == before
+
+
+@pytest.mark.parametrize("then", ["the install goes through", "a later write fails"])
+def test_a_file_that_already_has_the_chosen_original_name_is_not_taken_for_the_original(tmp_path, monkeypatch, then):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    wrapper, manifest = h / "bin" / "mib-relay", a / f"{HOST_NAME}.json"
+    decoys = [wrapper.parent / ".mib-relay.000000000000.orig", a / f".{HOST_NAME}.json.000000000000.orig"]
+    for d in decoys:
+        d.write_text("not an original of this run\n")
+    before = _snapshot(wrapper, manifest, *decoys)
+    real_token = ih.secrets.token_hex
+    calls = []
+
+    def token_hex(n):  # the first two names drawn are the decoys' (1 in 2**48 each, in real life)
+        calls.append(n)
+        return "000000000000" if len(calls) <= 2 else real_token(n)
+
+    monkeypatch.setattr(ih.secrets, "token_hex", token_hex)
+    if then == "a later write fails":
+        _fail_writing(monkeypatch, "relay.json")
+        with pytest.raises(OSError, match="No space left"):
+            install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                         launch=["/usr/bin/true"])
+        assert _snapshot(wrapper, manifest, *decoys) == before  # the originals are back, the decoys untouched
+    else:
+        install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                     launch=["/usr/bin/true"])
+        assert json.loads(manifest.read_text())["allowed_origins"] == [f"chrome-extension://{'b' * 32}/"]
+        assert _snapshot(*decoys) == {d: before[d] for d in decoys}
+    left = sorted(p.name for d in (h / "bin", a) for p in d.iterdir() if p.name.endswith(".orig"))
+    assert left == sorted(d.name for d in decoys)
+    assert not (h / "install.journal").exists()
+
+
+def test_a_name_taken_between_choosing_it_and_the_move_is_not_taken_for_the_original(tmp_path, monkeypatch):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    wrapper = h / "bin" / "mib-relay"
+    before = _snapshot(wrapper)
+    real_move_aside = ih._Undo._move_aside
+    taken = []
+
+    def move_aside(path, aside):
+        if not taken:  # another process takes the name just before the rename
+            aside.write_text("not an original of this run\n")
+            taken.append(aside)
+        return real_move_aside(path, aside)
+
+    monkeypatch.setattr(ih._Undo, "_move_aside", staticmethod(move_aside))
+    with pytest.raises(FileExistsError):
+        install_host(extension_id="b" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                     launch=["/usr/bin/true"])
+    assert _snapshot(wrapper) == before
+    assert taken[0].read_text() == "not an original of this run\n"
+    assert not (h / "install.journal").exists()

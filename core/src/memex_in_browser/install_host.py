@@ -184,14 +184,20 @@ class _Undo:
             if path.is_dir() and not path.is_symlink():  # a folder could be set aside but never removed after
                 raise IsADirectoryError(errno.EISDIR, "a folder is where the file would go; it is left as it is",
                                         str(path))
-            aside = path.parent / f".{path.name}.{secrets.token_hex(6)}.orig" if os.path.lexists(path) else None
+            aside = self._free_name(path) if os.path.lexists(path) else None
             why = _entry_problem(self._journal.parent, str(path), None if aside is None else str(aside))
             if why is not None:  # before it is kept: a failed install puts back (removes) what it kept
                 raise UnexpectedFile(self._journal, f"not recorded: {why}")
             self._aside[path] = aside
             self._record()  # before anything is moved or written
             if aside is not None:
-                self._move_aside(path, aside)
+                try:
+                    self._move_aside(path, aside)
+                except OSError:
+                    # Nothing was moved: whatever has that name now is not this file's original.
+                    del self._aside[path]
+                    self._record()
+                    raise
         try:
             _write(path, text, mode)
         except OSError:
@@ -203,6 +209,13 @@ class _Undo:
                 else:
                     del self._aside[path]
             raise
+
+    @staticmethod
+    def _free_name(path: Path) -> Path:
+        """A name in path's folder for its original that no file has yet."""
+        while os.path.lexists(aside := path.parent / f".{path.name}.{secrets.token_hex(6)}.orig"):
+            pass
+        return aside
 
     @staticmethod
     def _move_aside(path: Path, aside: Path) -> None:
