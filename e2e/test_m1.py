@@ -340,6 +340,44 @@ def test_the_panel_opened_from_a_dot_lists_its_rows_first(env):
     page.close()
 
 
+def test_each_window_s_panel_lists_only_the_dot_pressed_in_that_window(env):
+    """Two windows of one profile: each side panel shows the dot pressed in its own window."""
+    fill_hourly_cap(env, "B", "windows")
+    ctx = env.contexts["B"]
+    sw = ctx.service_workers[0]
+
+    def window_with(url):
+        with ctx.expect_page() as made:
+            wid = sw.evaluate("(url) => chrome.windows.create({url}).then(w => w.id)", url)
+        page = made.value
+        page.wait_for_load_state()
+        return wid, page
+
+    windows = {name: window_with(env.page_url(name)) for name in ("window-1", "window-2")}
+    assert windows["window-1"][0] != windows["window-2"][0]
+    time.sleep(1.0)  # the content scripts report their tabs
+    for name, (_, page) in windows.items():
+        d = inject(env, rule="revisit", profile="B", page=env.page_url(name), evidence_ids=[name],
+                   facts=revisit_facts())
+        assert d["outcome"] == "dot" and wait_for_dot(page)
+        page.bring_to_front()
+        vp = page.viewport_size
+        page.mouse.click(vp["width"] - 16 - 33, vp["height"] - 16 - 33)
+        assert wait(lambda: shown_at(env, d["utterance_id"]), 3)
+    panel_url = f"chrome-extension://{env.ext_id}/sidepanel/sidepanel.html"
+    for name, (wid, page) in windows.items():
+        with ctx.expect_page() as made:
+            sw.evaluate("([windowId, url]) => chrome.tabs.create({windowId, url}).then(() => true)", [wid, panel_url])
+        panel = made.value
+        picked = lambda: panel.evaluate(  # noqa: E731
+            """() => [...document.querySelectorAll('#log > li')]
+                     .filter(li => li.firstElementChild.textContent.includes('누른 점'))
+                     .map(li => li.lastElementChild.textContent)""")
+        assert wait(lambda: picked() == [f"근거 ID: {name}"], 5), (name, picked())
+        panel.close()
+        page.close()
+
+
 def test_a_waiting_dot_keeps_focus_on_the_bubble_link(env):
     fill_hourly_cap(env, "B", "focus")
     page = env.open("B", "focus-1")

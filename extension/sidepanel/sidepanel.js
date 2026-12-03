@@ -1,6 +1,7 @@
 import { bubbleModel } from "../lib/bubble.js";
 import { createNameSync } from "../lib/name_sync.js";
 import { logNotice } from "../lib/log_notice.js";
+import { panelKey } from "../lib/panel_pick.js";
 
 const RULE_NAMES = {
   revisit: "다시 방문",
@@ -46,9 +47,14 @@ async function refreshStatus() {
   if (st) nameSync.stored(st.profile_name);
 }
 
+// The window this panel belongs to: only a dot pressed in it is listed first here.
+const ownKey = chrome.windows.getCurrent().then((w) => panelKey(w.id), () => null);
+
 async function refreshLog() {
   // Opened from a dot: the rows it stood for come first, besides the 50 most recent.
-  const { panel_ids: ids = [] } = await chrome.storage.session.get("panel_ids").catch(() => ({}));
+  const key = await ownKey;
+  const got = key ? await chrome.storage.session.get(key).catch(() => ({})) : {};
+  const ids = (key && got[key]) || [];
   const reply = await chrome.runtime.sendMessage({ type: "get_log", limit: 50, ids }).catch(() => null);
   const list = $("log");
   if (!reply || reply.type !== "log") {
@@ -155,7 +161,7 @@ $("history-perm").addEventListener("click", async () => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.hidden_sites) refreshHidden();
-  if (area === "session" && changes.panel_ids) refreshLog();
+  if (area === "session") ownKey.then((key) => key && changes[key] && refreshLog());
 });
 
 refreshStatus();

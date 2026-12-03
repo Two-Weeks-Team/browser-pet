@@ -1,6 +1,7 @@
 // Service worker: one native messaging port to the core per profile.
 // It forwards tab state from content scripts to the core and speech from the core to tabs.
 
+import { panelKey } from "./lib/panel_pick.js";
 import { createProfileStore } from "./lib/profile.js";
 
 const HOST = "dev.memexinbrowser.relay";
@@ -199,8 +200,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     case "open_panel":
       if (tabId == null) return false;
-      // Opened from a dot: the panel lists the rows the dot stood for first (see sidepanel.js).
-      chrome.storage.session.set({ panel_ids: logIds(msg.ids) }).catch(() => {});
+      // Opened from a dot: this window's panel lists the rows the dot stood for first (see sidepanel.js).
+      if (Number.isInteger(sender.tab.windowId)) {
+        chrome.storage.session.set({ [panelKey(sender.tab.windowId)]: logIds(msg.ids) }).catch(() => {});
+      }
       openPanel(tabId).then(sendResponse, (e) => sendResponse({ ok: false, error: errorText(e) }));
       return true;
     case "get_log": {

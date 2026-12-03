@@ -164,14 +164,16 @@ test("an input report passes its age to the core, and only a sane age", async ()
   }
 });
 
-test("opening the panel from a dot keeps the dot's ids for the panel; get_log asks the core for them", async () => {
+test("opening the panel from a dot keeps the dot's ids for that window's panel; get_log asks the core for them", async () => {
   const sw = await loadServiceWorker();
   try {
     const listen = sw.listeners.message[0];
-    listen({ type: "open_panel", ids: [8, 9, 8, "x", -1, 1.5, true] }, { tab: { id: 3 } }, () => {});
-    assert.deepEqual(sw.session.filter((o) => "panel_ids" in o), [{ panel_ids: [8, 9] }]);
-    listen({ type: "open_panel" }, { tab: { id: 3 } }, () => {}); // not from a dot: nothing pinned
-    assert.deepEqual(sw.session.filter((o) => "panel_ids" in o).at(-1), { panel_ids: [] });
+    const pinned = () => sw.session.filter((o) => Object.keys(o).some((k) => k.startsWith("panel_ids")));
+    listen({ type: "open_panel", ids: [8, 9, 8, "x", -1, 1.5, true] }, { tab: { id: 3, windowId: 7 } }, () => {});
+    listen({ type: "open_panel", ids: [5] }, { tab: { id: 4, windowId: 11 } }, () => {}); // another window
+    assert.deepEqual(pinned(), [{ "panel_ids:7": [8, 9] }, { "panel_ids:11": [5] }]);
+    listen({ type: "open_panel" }, { tab: { id: 3, windowId: 7 } }, () => {}); // not from a dot: nothing pinned
+    assert.deepEqual(pinned().at(-1), { "panel_ids:7": [] });
     listen({ type: "get_log", limit: 50, ids: [9, "y"] }, {}, () => {});
     listen({ type: "get_log", limit: 50 }, {}, () => {});
     const asks = sw.ports[0].sent.filter((m) => m.type === "get_log").map(({ req_id, ...m }) => m);
