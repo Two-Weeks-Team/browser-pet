@@ -16,7 +16,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 
 | Command | Result |
 |---|---|
-| `.venv/bin/pytest core/tests -q` | 227 passed |
+| `.venv/bin/pytest core/tests -q` | 235 passed |
 | `node --test 'extension/tests/*.test.js'` | 68 passed |
 | `swift test --package-path app` | 16 tests, 0 failures |
 | `python3 scripts/check_versions.py` | exit 0 (core, extension, app and `CHANGELOG.md` all `0.1.0`) |
@@ -185,6 +185,16 @@ Five Minor comments (three inline, one outside the diff, one marked unverified).
 | The lock test did not see an error raised in its thread | The thread's error is kept and checked | the same test; fails with the install's commit made to fail |
 | The lock test could pass because the thread had not started yet (unverified) | The test waits until the run calls `flock` before it times the wait | the same test; fails with the lock call removed |
 | The wrapper path is empty between moving the original aside and writing the new one; a hard-link backup and `os.replace` would close that gap | No change: the gap is a few system calls during an install the user runs, the extension reconnects when a start fails, the dispatch for B1 asked for the originals to be renamed aside, and hard links are not available on every file system | — |
+
+### Sixth review: Important 2
+
+The review of `6d626d7` found two Important issues, both in how install handles `relay.json`. Each fix has a test that failed first and is in its own commit. "Before → after" is the same reproduction run against `6d626d7` and against the fixed head, each from its own `git archive` copy.
+
+| # | Finding | Fix | Tests | Before → after |
+|---|---|---|---|---|
+| C2 | An install over a `relay.json` it could not read (mode 000) took it as an empty record, renamed it aside without reading it, and wrote a new one without the manifests registered before | `relay.json` is read first, under the data-folder lock. One that is there but cannot be read or parsed fails the install before anything changes, naming the path; the CLI exits 1 (the rule uninstall follows) | `test_an_install_over_a_relay_json_it_cannot_read_changes_nothing` (unreadable, not JSON), `test_the_cli_install_fails_and_names_a_relay_json_it_cannot_read` | exit 0, new inode, earlier manifest no longer registered → exit 1 with the path; inode, bytes and manifests unchanged |
+| — | `relay.json` was set aside like the manifests, so a run killed in between left none | `relay.json` is never set aside: its contents are read into memory and the new ones are written to a scratch file in the same folder, fsynced, and moved over it with `os.replace`, so it is always the old one or the new one. Setting aside by rename is for manifests and the wrapper only | `test_relay_json_is_replaced_in_one_step_and_never_missing` | missing while the new one was written, no fsync → present throughout, fsynced before the replace |
+| C1 | An install killed (SIGKILL) after it set a file aside left an orphan `.orig`; the next install then lost the earlier registration, and removing only the new target deleted the wrapper the earlier manifest still used | Before a manifest or the wrapper is set aside or written, the install records it in `install.journal` in the data folder (under the lock); the journal is removed once the install is committed or put back. Install and uninstall first replay a journal they find: they put back the files of a killed install (or, when it had already written `relay.json`, remove the originals it set aside), say what they did, then do what was asked | `test_the_next_run_rolls_back_an_install_that_was_killed` (killed after setting the wrapper aside and after writing the new manifest; next run install and uninstall) | killed after the wrapper was set aside: one `.orig` left → none, the wrapper put back; killed while `relay.json` was written: earlier manifest dropped from `relay.json`, two `.orig` left, wrapper deleted when only the new target was removed → both manifests recorded, none left, wrapper kept |
 
 ## Owner checks in a real Chrome
 
