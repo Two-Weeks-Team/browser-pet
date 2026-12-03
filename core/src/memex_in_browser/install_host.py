@@ -285,10 +285,16 @@ def _scratch(folder: Path, name: str) -> list[Path]:
 
 
 def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | None) -> None:
-    """Finish what a killed install left: put its files back, or, when it had already written relay.json
-    (relay_now, the text there now, is what it recorded), remove the originals it set aside; and remove the
-    scratch files it left, in the data folder and in the folders it recorded. A journal that is there but
-    cannot be read, or is not in the shape _Undo writes, raises UnexpectedFile and is kept."""
+    """Finish what a killed install left: put its files back, or, when relay.json already holds what it
+    was about to write (relay_now, the text there now, is the text it recorded), remove the originals it
+    set aside; and remove the scratch files it left, in the data folder and in the folders it recorded.
+
+    The test is relay.json's text, not whether the replace happened: the text is recorded only after every
+    other file is written, so when relay.json already holds it (written by the killed run, or the same as
+    before when nothing it records changed), the files on disk are the finished install either way.
+
+    A journal that is there but cannot be read, or is not in the shape _Undo writes, raises UnexpectedFile
+    and is kept."""
     journal = h / JOURNAL
     kept = os.path.lexists(journal)
     files, relay_text = [], None
