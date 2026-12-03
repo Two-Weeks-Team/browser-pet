@@ -1076,9 +1076,9 @@ real_holding = ih._holding
 
 
 @contextlib.contextmanager
-def holding(folder):
+def holding(folder, *wait):
     print("holding", Path(folder), flush=True)  # about to wait for it
-    with real_holding(folder):
+    with real_holding(folder, *wait):
         yield
 
 
@@ -1127,6 +1127,61 @@ def test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_fold
     assert other_install[0].wait(20) == 0
     assert json.loads(target.read_text())["path"] == str(other / "bin" / "mib-relay"), \
         "the other data folder's manifest, written between the check and the removal, was removed"
+
+
+_HOLDING_UNTIL_GO = r"""
+import sys, time
+from pathlib import Path
+from memex_in_browser import install_host as ih
+
+go = Path(sys.argv[1])
+ih.SHARED_WAIT = float(sys.argv[2])
+real_read_config = ih._read_config
+
+
+def read_config(h):  # the first step with the data folder held: stay here until the other install holds its own
+    print("holding the data folder", flush=True)
+    while not go.exists():
+        time.sleep(0.01)
+    return real_read_config(h)
+
+
+ih._read_config = read_config
+sys.exit(ih.main(sys.argv[3:]))
+"""
+
+
+def test_two_installs_that_use_each_others_data_folder_do_not_wait_on_each_other_for_ever(tmp_path):
+    h = tmp_path / "h"
+    other = h / "bin"  # another data folder, which this one puts a manifest in, and which puts one in this one
+    other.mkdir(parents=True)
+    go = tmp_path / "go"
+
+    def install(home, extra, wait):
+        return subprocess.Popen(
+            [sys.executable, "-c", _HOLDING_UNTIL_GO, str(go), wait, "install", "--extension-id", "c" * 32,
+             "--browser", "none", "--extra-dir", str(extra), "--launch-json", '["/usr/bin/true"]'],
+            env={**os.environ, "MIB_HOME": str(home)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    first, second = install(h, other, "1"), install(other, h, "30")  # the first gives up first
+    try:
+        for p in (first, second):
+            assert p.stdout.readline() == "holding the data folder\n", p.stderr.read()
+        go.touch()
+        try:
+            _, first_err = first.communicate(timeout=20)
+            _, second_err = second.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            pytest.fail("each install waited for ever for the other's data folder")
+    finally:
+        first.kill()
+        second.kill()
+    assert first.returncode == 1 and f"'{other}'" in first_err, first_err
+    assert second.returncode == 0, second_err
+    assert json.loads((h / f"{HOST_NAME}.json").read_text())["path"] == str(other / "bin" / "mib-relay")
+    # The one that gave up is put back as it was: no wrapper, manifest, record or relay.json of its own.
+    assert sorted(p.name for p in other.iterdir()) == ["bin", "relay.json"]
+    assert sorted(p.name for p in h.iterdir()) == ["bin", f"{HOST_NAME}.json"]
 
 
 _INSTALL_FOR = r"""

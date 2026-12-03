@@ -19,6 +19,7 @@ import secrets
 import shlex
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -87,13 +88,30 @@ def _write(path: Path, text: str, mode: int) -> None:
         raise
 
 
+SHARED_WAIT = 10.0  # seconds to wait for a manifest folder's lock before giving up
+
+
 @contextlib.contextmanager
-def _holding(h: Path):
-    """Hold the data folder itself (an flock on the folder) while install or uninstall changes its files, so
-    a second run waits instead of setting aside, or putting back over, the files the first one writes."""
+def _holding(h: Path, wait: float | None = None):
+    """Hold the folder itself (an flock on the folder): the data folder while install or uninstall changes
+    its files, so a second run waits instead of setting aside, or putting back over, the files the first one
+    writes. With wait, gives up after that many seconds (TimeoutError naming the folder)."""
     fd = os.open(h, os.O_RDONLY)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if wait is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            give_up = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= give_up:
+                        raise TimeoutError(errno.ETIMEDOUT, f"another install held this folder for {wait:g} s "
+                                           "(it may be waiting for this install's own data folder); stopped "
+                                           "before changing anything in it", str(h)) from None
+                    time.sleep(0.05)
         yield
     finally:
         os.close(fd)  # closing releases the lock
@@ -105,12 +123,15 @@ def _sharing(path: Path, h: Path):
     own data folder's lock, not this one's; without this, one could write the manifest between another's
     check and its removal. None for a file in the data folder (its own lock covers it; locking it again
     would wait on ourselves) or in a folder that is not there. Never held two at a time. Any other folder is
-    locked, the data folder's bin/ included: another data folder's install can be pointed at it too."""
+    locked, the data folder's bin/ included: another data folder's install can be pointed at it too.
+    Waited for SHARED_WAIT seconds at most: the folder can be another data folder whose install holds it for
+    its whole run, and that install can be waiting for this one's data folder. The waits are always for a
+    manifest folder with a data folder held, so a bounded wait is enough for neither to wait for ever."""
     folder = path.parent
     if path.name != f"{HOST_NAME}.json" or not os.path.isdir(folder) \
             or os.path.realpath(folder) == os.path.realpath(h):
         return contextlib.nullcontext()
-    return _holding(folder)
+    return _holding(folder, SHARED_WAIT)
 
 
 JOURNAL = "install.journal"  # in the data folder while an install has files set aside or written
