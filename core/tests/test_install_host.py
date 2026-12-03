@@ -795,6 +795,8 @@ def test_the_next_run_removes_scratch_files_with_our_names_only(tmp_path, monkey
         others += [b / f"{HOST_NAME}.json.tmp", b / f".{HOST_NAME}.json.zz00zz00.tmp.bak"]
     for p in ours + others:
         p.write_text("scratch\n")
+    if left == "by a killed install":  # a manifest's scratch file in a browser folder holds this install's manifest
+        (b / f".{HOST_NAME}.json.zz00zz00.tmp").write_text(json.dumps({"path": str(h / "bin" / "mib-relay")}))
     capsys.readouterr()
     if then == "install":
         rc = ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]",
@@ -1040,3 +1042,26 @@ def test_a_name_taken_between_choosing_it_and_the_move_is_not_taken_for_the_orig
     assert _snapshot(wrapper) == before
     assert taken[0].read_text() == "not an original of this run\n"
     assert not (h / "install.journal").exists()
+
+
+def test_scratch_files_in_a_shared_folder_are_removed_only_when_they_are_this_installs(tmp_path, monkeypatch,
+                                                                                      capsys):
+    h, other, a, shared = tmp_path / "h", tmp_path / "other-h", tmp_path / "nm-a", tmp_path / "nm-shared"
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(shared), "new manifest written"],
+                            capture_output=True)
+    assert killed.returncode == -9, killed.stderr  # the journal names shared as a folder this install wrote in
+    mine = shared / f".{HOST_NAME}.json.abcd1234.tmp"
+    mine.write_text(json.dumps({"name": HOST_NAME, "path": str(h / "bin" / "mib-relay")}))
+    in_flight = shared / f".{HOST_NAME}.json.efgh5678.tmp"  # another data folder's install, mid-write
+    in_flight.write_text(json.dumps({"name": HOST_NAME, "path": str(other / "bin" / "mib-relay")}))
+    just_made = shared / f".{HOST_NAME}.json.ijkl9012.tmp"  # mkstemp done, nothing written yet: whose is unknown
+    just_made.write_text("")
+    monkeypatch.setenv("MIB_HOME", str(h))
+    capsys.readouterr()
+    rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert not mine.exists() and str(mine) in err
+    assert in_flight.exists() and just_made.exists()

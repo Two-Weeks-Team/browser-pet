@@ -265,11 +265,12 @@ class _Undo:
 
 
 def _written_here(path: Path, h: Path) -> bool | OSError:
-    """Whether a file the journal says this data folder's install wrote new is still that file. A
-    manifest can since have been written by an install for another data folder (the browser folders are
-    shared): it is this install's only when it points at this wrapper. The wrapper is in the data folder,
-    which only this data folder's installs write."""
-    if path.name != f"{HOST_NAME}.json":
+    """Whether a file the journal says this data folder's install wrote new, or a scratch file next to
+    it, is still this install's. A manifest, or a manifest's scratch file, can since have been written by
+    an install for another data folder (the browser folders are shared): it is this install's only when it
+    points at this wrapper. The wrapper is in the data folder, which only this data folder's installs
+    write."""
+    if path.name != f"{HOST_NAME}.json" and not path.name.startswith(f".{HOST_NAME}.json."):
         return True
     return _uses_wrapper(path, _wrapper(h))
 
@@ -305,7 +306,15 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
     places = [(h, JOURNAL), (h, "relay.json"), (_wrapper(h).parent, _wrapper(h).name),
               *((p.parent, p.name) for p, _ in files)]
     for (_, name), folder in {(os.path.realpath(f), n): f for f, n in reversed(places)}.items():
-        steps += [(p, None, "scratch") for p in _scratch(folder, name)]  # one folder by two names is swept once
+        for p in _scratch(folder, name):  # one folder by two names is swept once
+            # A browser folder is shared with other data folders' installs, which hold their own locks, not
+            # this one: a manifest's scratch file there is removed only when it holds this install's manifest.
+            # One being written right now, or one still empty, is left alone.
+            owner = _written_here(p, h) if name == f"{HOST_NAME}.json" else True
+            if isinstance(owner, OSError):
+                blocked.append(f"could not read {p} to tell whether the interrupted install left it ({owner})")
+            elif owner:
+                steps.append((p, None, "scratch"))
     for path, aside in reversed(files):
         if done:
             if aside is not None and os.path.lexists(aside):
