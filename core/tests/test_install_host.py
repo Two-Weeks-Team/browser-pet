@@ -1090,8 +1090,11 @@ print("done", flush=True)
 """
 
 
-def test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_folder(tmp_path, monkeypatch, capsys):
-    h, other, a, shared = tmp_path / "h", tmp_path / "other-h", tmp_path / "nm-a", tmp_path / "nm-shared"
+@pytest.mark.parametrize("folder", ["a browser folder", "the first data folder's bin"])
+def test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_folder(tmp_path, monkeypatch, capsys,
+                                                                                   folder):
+    h, other, a = tmp_path / "h", tmp_path / "other-h", tmp_path / "nm-a"
+    shared = tmp_path / "nm-shared" if folder == "a browser folder" else h / "bin"
     install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
                  launch=["/usr/bin/true"])
     killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(shared), "new manifest written"],

@@ -104,10 +104,11 @@ def _sharing(path: Path, h: Path):
     checked and removed. Browser folders are shared with installs for other data folders, which hold their
     own data folder's lock, not this one's; without this, one could write the manifest between another's
     check and its removal. None for a file in the data folder (its own lock covers it; locking it again
-    would wait on ourselves) or in a folder that is not there. Never held two at a time."""
+    would wait on ourselves) or in a folder that is not there. Never held two at a time. Any other folder is
+    locked, the data folder's bin/ included: another data folder's install can be pointed at it too."""
     folder = path.parent
     if path.name != f"{HOST_NAME}.json" or not os.path.isdir(folder) \
-            or os.path.realpath(folder) in (os.path.realpath(h), os.path.realpath(_wrapper(h).parent)):
+            or os.path.realpath(folder) == os.path.realpath(h):
         return contextlib.nullcontext()
     return _holding(folder)
 
