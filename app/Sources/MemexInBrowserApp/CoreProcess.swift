@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Starts and stops the Python core (`python -m memex_in_browser.cli run`).
@@ -11,6 +12,7 @@ final class CoreProcess: @unchecked Sendable {
     private var process: Process?
     private let lock = NSLock()
     private(set) var lastExitCode: Int32?
+    private var terminationObserver: NSObjectProtocol?
 
     init(python: URL, home: URL) {
         self.python = python
@@ -54,6 +56,13 @@ final class CoreProcess: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return process?.isRunning ?? false
+    }
+
+    /// Stop the core whenever the app quits, not only from the menu: AppleScript quit, logout and
+    /// restart all post willTerminate.
+    func stopOnTermination(center: NotificationCenter = .default) {
+        terminationObserver = center.addObserver(forName: NSApplication.willTerminateNotification,
+                                                 object: nil, queue: nil) { [weak self] _ in self?.stop() }
     }
 
     func stop() {

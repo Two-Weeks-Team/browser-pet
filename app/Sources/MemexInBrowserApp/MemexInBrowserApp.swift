@@ -19,6 +19,7 @@ final class AppModel: ObservableObject {
         core = CoreProcess(python: CoreProcess.pythonURL(environment: env, resources: Bundle.main.resourceURL),
                            home: home)
         client = CoreClient(socketPath: Paths.socket(home: home).path)
+        core.stopOnTermination()
         startCore()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
@@ -68,8 +69,7 @@ final class AppModel: ObservableObject {
 
     func quit() {
         timer?.invalidate()
-        core.stop()
-        NSApplication.shared.terminate(nil)
+        NSApplication.shared.terminate(nil)  // willTerminate stops the core
     }
 }
 
