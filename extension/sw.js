@@ -20,6 +20,7 @@ const tabs = new Map(); // tab_id -> last tab message (re-sent after reconnect)
 
 const profiles = createProfileStore(chrome.storage.local);
 const profile = () => profiles.get();
+const errorText = (e) => String(e && e.message ? e.message : e);
 
 async function publishStatus() {
   try {
@@ -123,6 +124,12 @@ async function connect() {
   let p;
   try {
     p = await profile();
+  } catch (e) {
+    // Storage failed: without a profile id there is no hello. Report it and try again later.
+    lastError = errorText(e);
+    publishStatus();
+    scheduleReconnect();
+    return;
   } finally {
     connecting = false;
   }
@@ -185,7 +192,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     case "open_panel":
       if (tabId == null) return false;
-      openPanel(tabId).then(sendResponse);
+      openPanel(tabId).then(sendResponse, (e) => sendResponse({ ok: false, error: errorText(e) }));
       return true;
     case "get_log": {
       const req_id = `r${++reqSeq}`;
@@ -199,14 +206,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "set_profile_name": {
       const name = String(msg.name || "").trim().slice(0, 100);
       if (!name) return false;
-      chrome.storage.local.set({ profile_name: name }).then(() => {
-        send({ type: "set_profile_name", name });
-        sendResponse({ ok: true });
-      });
+      chrome.storage.local
+        .set({ profile_name: name })
+        .then(() => {
+          send({ type: "set_profile_name", name });
+          sendResponse({ ok: true });
+        })
+        .catch((e) => sendResponse({ ok: false, error: errorText(e) }));
       return true;
     }
     case "get_status":
-      profile().then((p) => sendResponse({ connected, lastError, ...p }));
+      profile()
+        .then((p) => sendResponse({ connected, lastError, ...p }))
+        .catch((e) => sendResponse({ connected, lastError: errorText(e) }));
       return true;
     default:
       return false;

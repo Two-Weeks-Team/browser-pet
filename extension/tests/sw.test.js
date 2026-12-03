@@ -1,0 +1,144 @@
+// Loads the service worker with a fake `chrome` to check how it handles storage failures.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+let loads = 0;
+
+function fakeChrome({ failGet = false, failSet = false } = {}) {
+  const data = {};
+  const listeners = { message: [] };
+  const session = [];
+  const ports = [];
+  const on = (list) => ({ addListener: (f) => list && list.push(f) });
+  const chrome = {
+    runtime: {
+      getManifest: () => ({ version: "0.1.0" }),
+      lastError: null,
+      connectNative: () => {
+        const port = {
+          sent: [],
+          postMessage: (m) => port.sent.push(m),
+          onMessage: on([]),
+          onDisconnect: on([]),
+        };
+        ports.push(port);
+        return port;
+      },
+      onMessage: on(listeners.message),
+      onStartup: on(),
+      onInstalled: on(),
+    },
+    storage: {
+      local: {
+        get: async (keys) => {
+          if (failGet) throw new Error("storage get failed");
+          return Object.fromEntries(keys.filter((k) => k in data).map((k) => [k, data[k]]));
+        },
+        set: async (obj) => {
+          if (failSet) throw new Error("storage set failed");
+          Object.assign(data, obj);
+        },
+      },
+      session: { set: async (obj) => session.push(obj) },
+    },
+    tabs: { onRemoved: on(), onUpdated: on(), sendMessage: async () => {}, query: async () => [] },
+    sidePanel: { setPanelBehavior: async () => {}, open: async () => {} },
+  };
+  return { chrome, listeners, session, ports };
+}
+
+async function loadServiceWorker(opts) {
+  const fake = fakeChrome(opts);
+  const timers = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.chrome = fake.chrome;
+  globalThis.setTimeout = (fn, ms) => {
+    timers.push(ms);
+    return timers.length;
+  };
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    await import(`../sw.js?load=${++loads}`);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  const done = () => process.off("unhandledRejection", onUnhandled);
+  return { ...fake, timers, unhandled, done };
+}
+
+function ask(sw, msg) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`no response to ${msg.type}`)), 500);
+    const keep = sw.listeners.message[0](msg, {}, (r) => {
+      clearTimeout(t);
+      resolve(r);
+    });
+    assert.equal(keep, true);
+  });
+}
+
+test("a failing profile read schedules a reconnect and reports the error", async () => {
+  const sw = await loadServiceWorker({ failGet: true });
+  try {
+    assert.deepEqual(sw.unhandled, []);
+    assert.deepEqual(sw.timers, [1000]); // first backoff step
+    assert.equal(sw.ports.length, 0);
+    assert.match(String(sw.session.at(-1)?.core_status?.lastError), /storage get failed/);
+  } finally {
+    sw.done();
+  }
+});
+
+test("a failing name save still answers the side panel", async () => {
+  const sw = await loadServiceWorker({ failSet: true });
+  try {
+    const reply = await ask(sw, { type: "set_profile_name", name: "업무" });
+    assert.equal(reply.ok, false);
+    assert.match(reply.error, /storage set failed/);
+  } finally {
+    sw.done();
+  }
+});
+
+test("a failing status read still answers the side panel", async () => {
+  const sw = await loadServiceWorker({ failGet: true });
+  try {
+    const reply = await ask(sw, { type: "get_status" });
+    assert.equal(reply.connected, false);
+    assert.match(String(reply.lastError), /storage get failed/);
+  } finally {
+    sw.done();
+  }
+});
+
+test("with working storage the worker connects and says hello", async () => {
+  const sw = await loadServiceWorker();
+  try {
+    assert.deepEqual(sw.unhandled, []);
+    assert.equal(sw.ports.length, 1);
+    assert.equal(sw.ports[0].sent[0].type, "hello");
+    const reply = await ask(sw, { type: "set_profile_name", name: "업무" });
+    assert.deepEqual(reply, { ok: true });
+  } finally {
+    sw.done();
+  }
+});
+
+test("a failing storage write while opening the panel still answers the page", async () => {
+  const sw = await loadServiceWorker({ failSet: true });
+  try {
+    const reply = await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("no response to open_panel")), 500);
+      sw.listeners.message[0]({ type: "open_panel" }, { tab: { id: 3 } }, (r) => {
+        clearTimeout(t);
+        resolve(r);
+      });
+    });
+    assert.equal(reply.ok, false);
+  } finally {
+    sw.done();
+  }
+});
