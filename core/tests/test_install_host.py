@@ -770,3 +770,34 @@ def test_a_recovery_that_cannot_finish_changes_nothing(tmp_path, monkeypatch, ca
     assert rc == 1, err
     assert str(stuck) in err and "nothing was changed" in err and str(h / "install.journal") in err
     assert after == before
+
+
+@pytest.mark.parametrize("left", ["by a killed install", "with no journal"])
+@pytest.mark.parametrize("then", ["install", "uninstall"])
+def test_the_next_run_removes_scratch_files_with_our_names_only(tmp_path, monkeypatch, capsys, left, then):
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                 launch=["/usr/bin/true"])
+    ours = [h / ".install.journal.abcd1234.tmp", h / "bin" / ".mib-relay.k_9x2m0q.tmp"]
+    others = [h / "relay.json.tmp", h / "notes.tmp", h / ".relay.json.abc.tmp", h / ".install.journal.tmp",
+              h / "bin" / ".mib-relay.ABCD1234.tmp", a / ".other.json.abcd1234.tmp"]
+    if left == "by a killed install":
+        killed = subprocess.run([sys.executable, "-c", _KILLED_INSTALL, str(h), str(b), "new manifest written"],
+                                capture_output=True)
+        assert killed.returncode == -9, killed.stderr
+        ours += [h / ".relay.json.qwer_tyu.tmp", b / f".{HOST_NAME}.json.zz00zz00.tmp"]
+        others += [b / f"{HOST_NAME}.json.tmp", b / f".{HOST_NAME}.json.zz00zz00.tmp.bak"]
+    for p in ours + others:
+        p.write_text("scratch\n")
+    capsys.readouterr()
+    if then == "install":
+        rc = ih.main(["install", "--browser", "none", "--extension-id", "a" * 32, "--launch-json", "[]",
+                      "--extra-dir", str(a)])
+    else:
+        rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(b)])
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert [p for p in ours if os.path.lexists(p)] == []
+    assert [p for p in others if not p.exists()] == []
+    assert all(str(p) in err for p in ours)  # each removal is reported

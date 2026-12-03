@@ -240,23 +240,37 @@ class _Undo:
         self._journal.unlink(missing_ok=True)
 
 
+def _scratch(folder: Path, name: str) -> list[Path]:
+    """The scratch files _write leaves in folder for name when it is killed before its os.replace:
+    ".<name>.<8 characters from mkstemp>.tmp", and no other name."""
+    if not os.path.isdir(folder):
+        return []
+    pattern = re.compile(rf"\.{re.escape(name)}\.[a-z0-9_]{{8}}\.tmp")
+    return [folder / n for n in sorted(os.listdir(folder)) if pattern.fullmatch(n) and not (folder / n).is_dir()]
+
+
 def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | None) -> None:
     """Finish what a killed install left: put its files back, or, when it had already written relay.json
-    (relay_now, the text there now, is what it recorded), remove the originals it set aside. A journal that
-    is there but cannot be read, or is not in the shape _Undo writes, raises UnexpectedFile and is kept."""
+    (relay_now, the text there now, is what it recorded), remove the originals it set aside; and remove the
+    scratch files it left, in the data folder and in the folders it recorded. A journal that is there but
+    cannot be read, or is not in the shape _Undo writes, raises UnexpectedFile and is kept."""
     journal = h / JOURNAL
-    if not os.path.lexists(journal):
-        return
-    try:
-        data = json.loads(journal.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise UnexpectedFile(journal, f"the record of an interrupted install could not be read: {e}") from e
-    files, relay_text = _journal_entries(journal, data)
+    kept = os.path.lexists(journal)
+    files, relay_text = [], None
+    if kept:
+        try:
+            data = json.loads(journal.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise UnexpectedFile(journal, f"the record of an interrupted install could not be read: {e}") from e
+        files, relay_text = _journal_entries(journal, data)
     say = report or (lambda _: None)
     done = relay_text is not None and relay_now == relay_text
     # Every step is planned and checked before the first one is taken: a recovery that could only do part of
     # its work changes nothing.
     steps, blocked = [], []
+    for folder, name in dict.fromkeys([(h, JOURNAL), (h, "relay.json"), (_wrapper(h).parent, _wrapper(h).name),
+                                       *((p.parent, p.name) for p, _ in files)]):
+        steps += [(p, None, "scratch") for p in _scratch(folder, name)]
     for path, aside in reversed(files):
         if done:
             if aside is not None and os.path.lexists(aside):
@@ -271,12 +285,16 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
     for path, _, _ in steps:
         if not os.access(path.parent, os.W_OK | os.X_OK):
             blocked.append(f"{path.parent}, the folder of {path}, cannot be changed")
+    record = f"; the record is kept at {journal}" if kept else ""
     if blocked:
-        raise RestoreError("; ".join(blocked) + f"; nothing was changed; the record is kept at {journal}")
+        raise RestoreError("; ".join(dict.fromkeys(blocked)) + f"; nothing was changed{record}")
     problems = []
     for path, aside, step in steps:
         try:
-            if step == "drop":
+            if step == "scratch":
+                os.unlink(path)
+                say(f"removed {path}, a scratch file an interrupted install left")
+            elif step == "drop":
                 os.unlink(aside)
                 say(f"finished an interrupted install: removed {aside}, the original of {path}")
             elif step == "remove":
@@ -286,11 +304,14 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                 _Undo._put_back(path, aside)
                 say(f"rolled back an interrupted install: put back {path}")
         except OSError as e:
-            kept = f"; the original is kept at {aside}" if aside is not None else ""
-            problems.append(f"could not put back {path} ({e}){kept}")
+            if step == "put back":
+                problems.append(f"could not put back {path} ({e}); the original is kept at {aside}")
+            else:
+                problems.append(f"could not remove {aside if step == 'drop' else path} ({e})")
     if problems:
-        raise RestoreError("; ".join(problems) + f"; the record is kept at {journal}")
-    journal.unlink()
+        raise RestoreError("; ".join(problems) + record)
+    if kept:
+        journal.unlink()
 
 
 def install_host(
