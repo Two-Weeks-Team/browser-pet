@@ -260,3 +260,84 @@ def test_the_cli_fails_and_says_why_when_relay_json_cannot_be_written(tmp_path):
     assert r.returncode != 0
     assert "install failed" in r.stderr and "relay.json" in r.stderr
     assert not (nm / f"{HOST_NAME}.json").exists()
+
+
+def _xattr(*args):
+    return subprocess.run(["/usr/bin/xattr", *args], capture_output=True, text=True)
+
+
+@pytest.mark.skipif(not Path("/usr/bin/xattr").exists(), reason="needs macOS xattr")
+def test_a_failed_install_puts_back_the_original_files_themselves(tmp_path):
+    # The old manifest is a symlink to the owner's file and the wrapper has an extended attribute; a
+    # rollback must put those very files back, not copies of their bytes.
+    h, a, b = tmp_path / "h", tmp_path / "nm-a", tmp_path / "nm-b"
+    [manifest] = install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(),
+                              extra_dirs=[a], launch=["/usr/bin/true"])
+    backing = tmp_path / "owner-manifest.json"
+    manifest.rename(backing)
+    manifest.symlink_to(backing)
+    wrapper = h / "bin" / "mib-relay"
+    assert _xattr("-w", "dev.test.marker", "present", str(wrapper)).returncode == 0
+    (a / f"{HOST_NAME}.json.undo").mkdir()  # a fixed scratch name in the way must not matter
+    backing_before = backing.read_bytes()
+    (h / "relay.json.tmp").mkdir()
+    with pytest.raises(OSError):
+        install_host(extension_id="b" * 32, h=h, python=tmp_path / "other-python", browsers=(),
+                     extra_dirs=[a, b], launch=["/usr/bin/false"])
+    assert manifest.is_symlink() and os.readlink(manifest) == str(backing)
+    assert backing.read_bytes() == backing_before
+    assert _xattr("-p", "dev.test.marker", str(wrapper)).stdout.strip() == "present"
+    assert not (b / f"{HOST_NAME}.json").exists()
+    assert sorted(p.name for p in a.iterdir()) == [f"{HOST_NAME}.json", f"{HOST_NAME}.json.undo"]
+    assert sorted(p.name for p in (h / "bin").iterdir()) == ["mib-relay"]
+
+
+def test_a_successful_install_leaves_no_set_aside_files(tmp_path):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    for ext in ("a", "b"):
+        install_host(extension_id=ext * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                     launch=[])
+    assert sorted(p.name for p in a.iterdir()) == [f"{HOST_NAME}.json"]
+    assert sorted(p.name for p in (h / "bin").iterdir()) == ["mib-relay"]
+    assert sorted(p.name for p in h.iterdir()) == ["bin", "relay.json"]
+
+
+def _block_putting_back(monkeypatch, blocked: Path):
+    real = os.rename
+
+    def rename(src, dst):
+        if Path(dst) == blocked and Path(src).name.startswith("." + blocked.name + "."):
+            raise PermissionError(13, "blocked for the test", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+
+def test_a_rollback_that_cannot_put_a_file_back_says_which_and_where_the_original_is(tmp_path, monkeypatch):
+    h, a = tmp_path / "h", tmp_path / "nm-a"
+    [manifest] = install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(),
+                              extra_dirs=[a], launch=["/usr/bin/true"])
+    original = manifest.read_bytes()
+    (h / "relay.json.tmp").mkdir()
+    _block_putting_back(monkeypatch, manifest)
+    with pytest.raises(ih.RestoreError) as e:
+        install_host(extension_id="c" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[a],
+                     launch=["/usr/bin/false"])
+    msg = str(e.value)
+    assert str(manifest) in msg
+    [aside] = [p for p in a.iterdir() if p.name != manifest.name]
+    assert str(aside) in msg and aside.read_bytes() == original
+
+
+def test_the_cli_fails_when_a_rollback_cannot_put_a_file_back(tmp_path, monkeypatch, capsys):
+    h, nm = tmp_path / "h", tmp_path / "nm"
+    monkeypatch.setenv("MIB_HOME", str(h))
+    args = ["install", "--browser", "none", "--extra-dir", str(nm), "--extension-id", "a" * 32, "--launch-json", "[]"]
+    assert ih.main(args) == 0
+    manifest = nm / f"{HOST_NAME}.json"
+    (h / "relay.json.tmp").mkdir()
+    _block_putting_back(monkeypatch, manifest)
+    capsys.readouterr()
+    assert ih.main(args) != 0
+    err = capsys.readouterr().err
+    assert "install failed" in err and str(manifest) in err and "kept at" in err

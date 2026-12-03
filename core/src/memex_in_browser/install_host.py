@@ -14,6 +14,7 @@ import plistlib
 import re
 import shlex
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -77,29 +78,72 @@ def _write(path: Path, text: str, mode: int) -> None:
         raise
 
 
+class RestoreError(OSError):
+    """A failed install could not put every file back; the message names each one and where its original is."""
+
+
 class _Undo:
-    """Keeps what each file held before this run wrote it, so a failed install can put it all back."""
+    """Moves each file aside (renamed in its own folder) before this run writes it, so a failed install can
+    rename the original itself back: a symlink stays a symlink, and mode and extended attributes stay."""
 
     def __init__(self) -> None:
-        self._saved: dict[Path, tuple[bytes, int] | None] = {}
+        self._aside: dict[Path, Path | None] = {}  # file -> its original set aside, None when it was new
 
     def write(self, path: Path, text: str, mode: int) -> None:
-        if path not in self._saved:
-            self._saved[path] = (path.read_bytes(), path.stat().st_mode & 0o7777) if path.exists() else None
-        _write(path, text, mode)
+        first = path not in self._aside
+        if first:
+            self._aside[path] = self._move_aside(path)
+        try:
+            _write(path, text, mode)
+        except OSError as e:
+            if first:  # put this one back now, so a partial install that keeps going does not lose it
+                try:
+                    self._put_back(path, self._aside[path])
+                except OSError as back:
+                    raise RestoreError(self._problem(path, back)) from e
+                del self._aside[path]
+            raise
 
-    def restore(self) -> None:
-        for path, old in self._saved.items():
+    @staticmethod
+    def _move_aside(path: Path) -> Path | None:
+        if not os.path.lexists(path):
+            return None
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".orig")
+        os.close(fd)
+        try:
+            os.rename(path, name)  # replaces the empty placeholder
+        except OSError:
+            os.unlink(name)
+            raise
+        return Path(name)
+
+    @staticmethod
+    def _put_back(path: Path, aside: Path | None) -> None:
+        path.unlink(missing_ok=True)  # what this run wrote
+        if aside is not None:
+            os.rename(aside, path)
+
+    def _problem(self, path: Path, error: OSError) -> str:
+        aside = self._aside.get(path)
+        kept = f"; the original is kept at {aside}" if aside is not None else ""
+        return f"could not put back {path} ({error}){kept}"
+
+    def restore(self) -> list[str]:
+        """Put every file back, newest first; returns what could not be put back."""
+        problems = []
+        for path, aside in reversed(list(self._aside.items())):
             try:
-                if old is None:
-                    path.unlink(missing_ok=True)  # new in this run
-                else:
-                    tmp = path.with_name(path.name + ".undo")
-                    tmp.write_bytes(old[0])
-                    os.chmod(tmp, old[1])
-                    os.replace(tmp, path)
-            except OSError:
-                pass  # best effort: the error that made the install fail is the one reported
+                self._put_back(path, aside)
+            except OSError as e:
+                problems.append(self._problem(path, e))
+        self._aside.clear()
+        return problems
+
+    def commit(self) -> None:
+        for aside in self._aside.values():
+            if aside is not None:
+                aside.unlink(missing_ok=True)
+        self._aside.clear()
 
 
 def install_host(
@@ -151,6 +195,8 @@ def install_host(
                 target = d / f"{HOST_NAME}.json"
                 undo.write(target, json.dumps(manifest, indent=2) + "\n", 0o644)
                 written.append(target)
+        except RestoreError:
+            raise
         except OSError as e:
             if not written:
                 raise  # nothing written: the install is put back as it was, relay.json untouched
@@ -159,9 +205,12 @@ def install_host(
         manifests = sorted({*_recorded_manifests(h), *(str(t) for t in written)})
         undo.write(h / "relay.json",
                    json.dumps({"launch": list(launch), "manifests": manifests}, ensure_ascii=False) + "\n", 0o600)
-    except BaseException:
-        undo.restore()
+    except BaseException as e:
+        problems = undo.restore()
+        if problems:
+            raise RestoreError(f"{e}; " + "; ".join(problems)) from e
         raise
+    undo.commit()
     if failed is not None:
         raise failed
     return written
