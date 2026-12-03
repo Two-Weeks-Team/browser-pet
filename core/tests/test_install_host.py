@@ -544,7 +544,7 @@ def test_relay_json_is_replaced_in_one_step_and_never_missing(tmp_path, monkeypa
     relay = h / "relay.json"
     old = relay.read_bytes()
     seen = []
-    synced: list[int] = []
+    synced: set[tuple[int, int]] = set()  # (device, inode) of every file fsynced, not fd numbers (reused)
     real_write, real_fsync, real_replace = ih._write, os.fsync, os.replace
 
     def write(path, text, mode):
@@ -553,12 +553,15 @@ def test_relay_json_is_replaced_in_one_step_and_never_missing(tmp_path, monkeypa
         return real_write(path, text, mode)
 
     def fsync(fd):
-        synced.append(fd)
+        st = os.fstat(fd)
+        synced.add((st.st_dev, st.st_ino))
         return real_fsync(fd)
 
     def replace(src, dst):
-        if Path(dst) == relay:
-            seen.append(("synced before replace", bool(synced)))
+        if Path(dst) == relay:  # the moment before the swap: the old one is still whole, the new one on disk
+            st = os.stat(src)
+            seen.append(("old there", relay.exists() and relay.read_bytes() == old))
+            seen.append(("this file synced", (st.st_dev, st.st_ino) in synced))
         return real_replace(src, dst)
 
     monkeypatch.setattr(ih, "_write", write)
@@ -566,7 +569,7 @@ def test_relay_json_is_replaced_in_one_step_and_never_missing(tmp_path, monkeypa
     monkeypatch.setattr(os, "replace", replace)
     install_host(extension_id="a" * 32, h=h, python=Path(sys.executable), browsers=(), extra_dirs=[b],
                  launch=["/usr/bin/true"])
-    assert seen == [(True, True), ("synced before replace", True)]
+    assert seen == [(True, True), ("old there", True), ("this file synced", True)]
     assert not list(h.glob(".relay.json.*"))
     assert sorted(json.loads(relay.read_text())["manifests"]) == [str(a / f"{HOST_NAME}.json"),
                                                                   str(b / f"{HOST_NAME}.json")]
