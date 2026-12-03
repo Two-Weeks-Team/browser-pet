@@ -153,6 +153,29 @@ def test_markup_in_title_not_executed(env):
     page.close()
 
 
+def test_hidden_cat_does_not_acknowledge(env):
+    """After "hide the cat on this site", a bubble for that page is logged but never marked as shown."""
+    page = env.open("C", "hidden-cat")
+    vp = page.viewport_size
+    cat_left, cat_top = vp["width"] - 16 - 66, vp["height"] - 16 - 66  # 64 px cat + 1 px border each side
+    page.bring_to_front()
+    page.mouse.move(cat_left + 33, cat_top + 33)  # hovering the cat reveals its close button
+    page.mouse.click(cat_left - 6 + 11, cat_top - 6 + 11)
+    sw = env.contexts["C"].service_workers[0]
+    try:
+        assert wait(lambda: page.evaluate("document.querySelector('memex-in-browser-root') === null"), 3)
+        time.sleep(0.5)
+        d = inject(env, rule="revisit", profile="C", page=env.page_url("hidden-cat"), evidence_ids=["visit-hidden-cat"],
+                   facts=revisit_facts())
+        assert d["outcome"] == "bubble"
+        time.sleep(1.5)
+        assert shown_at(env, d["utterance_id"]) is None
+    finally:
+        # Every test page shares one origin; un-hide it for the rest of the run.
+        sw.evaluate("chrome.storage.local.remove('hidden_sites')")
+        page.close()
+
+
 def test_core_restart_reconnects(env):
     ids = set(env.profile_ids.values())
     assert wait(lambda: connected(env) == ids, 20)

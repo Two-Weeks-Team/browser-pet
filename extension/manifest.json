@@ -42,7 +42,8 @@
         "assets/cat-placeholder.svg",
         "lib/bubble.js",
         "lib/typing.js",
-        "lib/cat_state.js"
+        "lib/cat_state.js",
+        "lib/bubble_gate.js"
       ],
       "matches": [
         "http://*/*",

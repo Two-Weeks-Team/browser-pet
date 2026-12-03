@@ -1,0 +1,49 @@
+// Decides when a bubble counts as seen. A bubble is acknowledged to the core ("shown") and its
+// dismissal timer starts only while the tab is visible and the cat is on the page; a bubble that
+// arrives on a hidden tab waits for the tab to become visible, and nothing is shown after the cat
+// was hidden on this site.
+
+export function createBubbleGate({ isVisible, ack, startTimer }) {
+  let removed = false;
+  let waiting = null; // { id } of a bubble that arrived while the tab was hidden
+  let acked = null;
+
+  function present(id) {
+    if (id != null && acked !== id) {
+      acked = id;
+      ack(id);
+    }
+    startTimer();
+  }
+
+  return {
+    get removed() {
+      return removed;
+    },
+    /** A bubble is now in the cat's state (a new utterance, or a dot opened by a click). */
+    entered(id) {
+      if (removed) return;
+      if (isVisible()) {
+        waiting = null;
+        present(id);
+      } else {
+        waiting = { id };
+      }
+    },
+    /** The bubble left the cat's state (timed out or replaced by a non-bubble state). */
+    left() {
+      waiting = null;
+    },
+    visibilityChanged() {
+      if (removed || !waiting || !isVisible()) return;
+      const { id } = waiting;
+      waiting = null;
+      present(id);
+    },
+    /** The cat was hidden on this site and removed from the page. */
+    remove() {
+      removed = true;
+      waiting = null;
+    },
+  };
+}

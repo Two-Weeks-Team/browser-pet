@@ -7,11 +7,13 @@
   globalThis.__mibCatLoaded = true;
 
   const url = (p) => chrome.runtime.getURL(p);
-  const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createTypingTracker }] = await Promise.all([
-    import(url("lib/cat_state.js")),
-    import(url("lib/bubble.js")),
-    import(url("lib/typing.js")),
-  ]);
+  const [{ init, reduce, BUBBLE_MS }, { bubbleModel }, { createTypingTracker }, { createBubbleGate }] =
+    await Promise.all([
+      import(url("lib/cat_state.js")),
+      import(url("lib/bubble.js")),
+      import(url("lib/typing.js")),
+      import(url("lib/bubble_gate.js")),
+    ]);
 
   const origin = location.origin;
   const posKey = "pos:" + origin;
@@ -108,7 +110,12 @@
   // ---- state ----
   let state = init();
   let timer = null;
-  let shownId = null;
+  // "shown" and the dismissal timer wait until the user can actually see the bubble.
+  const gate = createBubbleGate({
+    isVisible: () => document.visibilityState === "visible" && host.isConnected,
+    ack: (id) => send({ type: "shown", utterance_id: id }),
+    startTimer: () => startBubbleTimer(),
+  });
 
   function render() {
     wrap.dataset.state = state.name;
@@ -133,10 +140,6 @@
         nodes.push(ul);
       }
       bubble.replaceChildren(...nodes);
-      if (state.utteranceId != null && shownId !== state.utteranceId) {
-        shownId = state.utteranceId;
-        send({ type: "shown", utterance_id: state.utteranceId });
-      }
     } else {
       bubble.replaceChildren();
     }
@@ -152,11 +155,14 @@
     const before = state;
     state = reduce(state, event);
     if (state === before) return;
-    if (state.name === "bubble" && (before.name !== "bubble" || before.utteranceId !== state.utteranceId)) {
-      startBubbleTimer();
-    }
-    if (state.name !== "bubble") clearTimeout(timer);
     render();
+    if (state.name === "bubble" && (before.name !== "bubble" || before.utteranceId !== state.utteranceId)) {
+      gate.entered(state.utteranceId);
+    }
+    if (state.name !== "bubble") {
+      clearTimeout(timer);
+      gate.left();
+    }
   }
 
   bubble.addEventListener("pointerenter", () => clearTimeout(timer));
@@ -169,7 +175,8 @@
   let lastUrl = location.href;
   function reportTab() {
     lastUrl = location.href;
-    send({ type: "tab", url: location.href, typing, visible: document.visibilityState === "visible" });
+    const visible = !gate.removed && document.visibilityState === "visible";
+    send({ type: "tab", url: location.href, typing, visible });
   }
   const tracker = createTypingTracker({
     onChange: (value) => {
@@ -189,7 +196,10 @@
       { capture: true, passive: true },
     );
   }
-  document.addEventListener("visibilitychange", reportTab);
+  document.addEventListener("visibilitychange", () => {
+    reportTab();
+    gate.visibilityChanged();
+  });
   window.addEventListener("popstate", reportTab);
   window.addEventListener("hashchange", reportTab);
   setInterval(() => {
@@ -198,6 +208,7 @@
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg || typeof msg !== "object") return;
+    if (gate.removed && msg.type !== "resync") return;
     if (msg.type === "resync") reportTab();
     else if (msg.type === "speak" || msg.type === "dot" || msg.type === "cat_state") dispatch(msg);
   });
@@ -250,8 +261,9 @@
     const list = Array.isArray(got.hidden_sites) ? got.hidden_sites : [];
     if (!list.includes(origin)) list.push(origin);
     await chrome.storage.local.set({ hidden_sites: list });
+    gate.remove();
     host.remove();
-    send({ type: "tab", url: location.href, typing: false, visible: false });
+    reportTab(); // reports visible: false from now on
   });
 
   render();

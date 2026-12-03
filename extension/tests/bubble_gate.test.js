@@ -1,0 +1,69 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createBubbleGate } from "../lib/bubble_gate.js";
+
+function setup(visible = true) {
+  const log = [];
+  const env = { visible };
+  const gate = createBubbleGate({
+    isVisible: () => env.visible,
+    ack: (id) => log.push(["ack", id]),
+    startTimer: () => log.push(["timer"]),
+  });
+  return { gate, log, env };
+}
+
+test("a bubble on a visible tab is acknowledged once and its timer starts", () => {
+  const { gate, log } = setup(true);
+  gate.entered(7);
+  assert.deepEqual(log, [["ack", 7], ["timer"]]);
+});
+
+test("a bubble on a hidden tab waits until the tab is visible", () => {
+  const { gate, log, env } = setup(false);
+  gate.entered(7);
+  assert.deepEqual(log, []);
+  gate.visibilityChanged(); // still hidden
+  assert.deepEqual(log, []);
+  env.visible = true;
+  gate.visibilityChanged();
+  assert.deepEqual(log, [["ack", 7], ["timer"]]);
+  gate.visibilityChanged(); // presented already
+  assert.deepEqual(log, [["ack", 7], ["timer"]]);
+});
+
+test("a bubble replaced while hidden presents only the newest one", () => {
+  const { gate, log, env } = setup(false);
+  gate.entered(7);
+  gate.entered(8);
+  env.visible = true;
+  gate.visibilityChanged();
+  assert.deepEqual(log, [["ack", 8], ["timer"]]);
+});
+
+test("a bubble that left while hidden is never acknowledged", () => {
+  const { gate, log, env } = setup(false);
+  gate.entered(7);
+  gate.left();
+  env.visible = true;
+  gate.visibilityChanged();
+  assert.deepEqual(log, []);
+});
+
+test("the same utterance is acknowledged only once", () => {
+  const { gate, log } = setup(true);
+  gate.entered(7);
+  gate.entered(7);
+  assert.deepEqual(log, [["ack", 7], ["timer"], ["timer"]]);
+});
+
+test("after the cat is hidden on a site nothing is shown or acknowledged", () => {
+  const { gate, log, env } = setup(false);
+  gate.entered(7);
+  gate.remove();
+  env.visible = true;
+  gate.visibilityChanged();
+  gate.entered(8);
+  assert.deepEqual(log, []);
+  assert.equal(gate.removed, true);
+});
