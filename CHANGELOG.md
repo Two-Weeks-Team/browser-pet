@@ -15,4 +15,4 @@ M1 "Soul": the cat, the core on this Mac and the speech rules in `soul.md`. The 
 
 ### Not supported
 
-- **Data folders made by development builds before 0.1.0 are not supported.** 0.1.0 is the first release, so it has no migration from earlier builds (their speech log, for example, keys duplicates differently). Preserve any existing data folder and leave it available for recovery. If it came from an earlier development build, keep it separate from the new installation before starting the app. `mib paths` reports the app's data folder. The default is `~/Library/Application Support/MemexInBrowser`.
+- **Data folders made by development builds before 0.1.0 are not supported.** 0.1.0 is the first release, so it has no migration from earlier builds (their speech log, for example, keys duplicates differently). Preserve any existing data folder and leave it available for recovery. If it came from an earlier development build, quit Chrome and the Memex app and stop any core started manually. Move the older folder to a backup location before opening the new app. `mib paths` reports the app's data folder. The default is `~/Library/Application Support/MemexInBrowser`.

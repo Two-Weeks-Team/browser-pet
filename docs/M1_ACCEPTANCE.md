@@ -1,6 +1,6 @@
 # M1 Soul (0.1.0) — acceptance record
 
-This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked, what was measured, and what is still left for the owner to check in a real Chrome. Everything below was run on test data written for this repository; no real Chrome profile, browsing history or cookies were opened.
+This file records how each M1 exit criterion in `docs/ROADMAP.md` was checked. Automated and isolated runs used synthetic data. The owner authorized verification in their usual Chrome using a synthetic page. The record includes aggregate connection and permission outcomes.
 
 ## Machine and tools
 
@@ -12,7 +12,7 @@ This file records how each M1 exit criterion from `docs/ROADMAP.md` was checked,
 | Swift | 6.4.2 (SwiftPM tools 6.0) |
 | Playwright | 1.65.3, Chrome for Testing 159.0.8154.6 (`channel="chromium"`) |
 
-## Local commands and results (final head of `milestone/m1-soul`)
+## Original local commands and results at `d625fbb`
 
 | Command | Result |
 |---|---|
@@ -31,13 +31,13 @@ CI (`.github/workflows/ci.yml`, macos-15) runs the first four. The E2E suite and
 
 | # | Criterion | How it was checked | Result | Evidence | Not verified |
 |---|---|---|---|---|---|
-| ① | Extensions in three Chrome profiles all connect to the core, and the core tells them apart | `e2e/test_m1.py::test_c1_three_profiles_connect`: three persistent Chromium profiles load `extension/` unpacked; each gets its own `profile_id`; `mib status` lists 3 connected profiles. Also `test_core_restart_reconnects` (all 3 reconnect after the core is killed) | Pass in Chrome for Testing | E2E log; `relay.log` shows 3 relays connected | Real Google Chrome with three of the owner's profiles: **owner check pending** (list below) |
+| ① | Extensions in three Chrome profiles all connect to the core, and the core tells them apart | `test_c1_three_profiles_connect`, `test_core_restart_reconnects` and the isolated Google Chrome run | Pass. Three simultaneous connections with distinct profile IDs and the same extension ID in Google Chrome. One profile also connected in the owner's usual Chrome. | [Isolated run](#isolated-google-chrome-observation) and [usual Chrome observation](#usual-google-chrome-observation) | — |
 | ② | Saving `soul.md` changes tone and rules within 5 s | `test_c2_soul_reload_5s`: rewrite `soul.md` with a new name and template; poll `soul_version`; inject a candidate and compare the bubble text with the new template | Pass: reloaded in 0.36–1.0 s across runs (last run 0.46 s) | `e2e/artifacts/c2.json`; core test `test_soul_reload_within_5s_and_broken_soul_kept` | — |
 | ③ | 20 candidates without evidence → 0 bubbles; with evidence → bubbles within caps | `test_c3_no_evidence_no_bubble` (20 candidates, 20 `drop/no_evidence` rows, 0 shown); `test_c3_evidence_bubble_shown` (bubble shown in the tab) | Pass: 0 bubbles of 20; evidence bubble shown 0.11 s after injection | `docs/m1-evidence/c3-bubble.png`, `e2e/artifacts/c3.json` | — |
 | ④ | Candidates over the hourly cap become a dot | `test_c4_hourly_cap_dot`: 5 candidates on 5 pages in one hour → `bubble, bubble, bubble, dot, dot`. Pressing the cat opens the dot as a bubble (`shown_at` set) and records how the side panel opened | Pass; side panel opened with `sidePanel.open` | `docs/m1-evidence/c4-dot.png`, `docs/m1-evidence/c4-dot-opened.png`, `e2e/artifacts/panel_open.json` | — |
 | ⑤ | Every row of the speech log names its rule and outcome. Bubble and dot rows carry at least one evidence ID. Dropped rows keep the evidence they were given (an empty list included) and the reason | `test_c5_log_rows_have_rule_and_evidence` checks every row of the E2E log, not only bubbles and dots. The store refuses rows without a rule or reason (SQLite `CHECK`) and bubble/dot rows without non-empty string IDs. The server refuses a candidate without a rule name instead of logging it (`test_candidate_without_rule_name_is_refused_not_logged`) | Pass | E2E log; `core/src/memex_in_browser/store.py` schema | — |
-| ⑥ | Installing the native messaging manifest works on macOS 27.2 | Ran `python -m memex_in_browser.install_host install --browser chrome --extension-id hcdlhofaldajpddckbdlldojoahghofg` against the real Chrome folder, then ran the installed wrapper the way Chrome launches it. That run used the launch that was then the default (the core straight from Python, now `--dev-core`). After the default became the Mac app, the install was repeated into a scratch folder with a scratch data folder and the wrapper run again | Pass for the write and the launch: exit 0; `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.memexinbrowser.relay.json` written (macOS added only `com.apple.provenance`); the wrapper started the core and `mib status` answered in 0.70 s. With the app default: the relay ran `open -g -b dev.memexinbrowser.app`, the signed `dist` app started its bundled core, and the relay connected 0.42 s after it started; quitting the app stopped the core. Both runs were undone afterwards | Command output in the PR body | Real Chrome reading that manifest and connecting from a real profile: **owner check pending** |
-| ⑦ | Requesting `history` as an optional permission works | `history` is only in `optional_permissions` (`extension/tests/sinks.test.js`). In Chrome for Testing the side panel's button call reaches `chrome.permissions.request` and waits on Chrome's permission prompt (promise still pending after 3 s, not refused); `permissions.contains` is `false` before | Partial: the request is accepted and a prompt is pending. Automation cannot press Chrome's prompt | Probe output in the PR body | Pressing "Allow" in the prompt and seeing "허용됨": **owner check pending** |
+| ⑥ | Installing the native messaging manifest works on macOS 27.2 | Installed the default Chrome manifest and confirmed the usual Chrome relay opened the signed app by bundle ID. | Pass. The core reported one connected profile through the default host. | [Usual Chrome observation](#usual-google-chrome-observation) | — |
+| ⑦ | Requesting `history` as an optional permission works | In both the isolated Chrome run and the usual Chrome run, selected Allow in Chrome and read the side panel. | Pass. The panel showed “허용됨”. | [Isolated run](#isolated-google-chrome-observation) and [usual Chrome observation](#usual-google-chrome-observation) | — |
 
 ## Review focus: tests
 
@@ -118,7 +118,7 @@ The re-review of `f96b236` found six Important and five Minor issues. Each fix h
 | I7 | Only the latest of several waiting dots was kept | Waiting dots are a list; one dot stands for all of them; opening it records `shown_at` for each and opens the side panel, whose log lists them | three `cat_state.test.js` cases, two `bubble_gate.test.js` cases, E2E `test_dot_arriving_during_a_bubble_waits_and_opens_later` (two dots) | first dot `shown_at` unset → both set |
 | N1 | A broken `soul.md` with no valid copy fell back to the bundled rules | Every rule is off until the file is fixed; only a missing `soul.md` gets the bundled file | `test_first_start_with_a_broken_soul_and_no_copy_turns_every_rule_off`, `test_first_start_without_a_soul_writes_and_uses_the_bundled_one` | `bubble/ok` → `drop/rule_disabled` |
 | N3 | Uninstall from another folder removed the wrapper a relative `--extra-dir` manifest still used, and removed another `MIB_HOME`'s manifest | Manifests are recorded by absolute path; uninstall removes only a manifest that points at this `MIB_HOME`'s wrapper | `test_a_relative_extra_dir_is_recorded_as_an_absolute_path`, `test_uninstall_leaves_a_manifest_that_belongs_to_another_mib_home` | wrapper and `relay.json` gone, other home's manifest removed → both kept |
-| I8, N2 | A data folder from a build before this branch keeps old rows (a blank rule, old duplicate keys) | No migration: 0.1.0 is the first release. `CHANGELOG.md` 0.1.0 and the owner checks say such folders are not supported, give the command to delete one, and the owner checks start from an empty folder | — | — |
+| I8, N2 | A data folder from a build before this branch keeps old rows (a blank rule, old duplicate keys) | No migration: 0.1.0 is the first release. The changelog explains how to preserve the older folder before starting the new installation. | — | — |
 | Report | The earlier report said the hourly cap counts dots too | It counts bubbles only, as the code does; stated under "Review focus" and pinned | `test_dots_do_not_count_toward_the_hourly_cap` | — |
 | N4 | A waiting dot redrew the open bubble, so a focused link lost focus | The cat redraws only when what it shows changes | `a dot that only waits behind the bubble leaves what is on screen unchanged`, E2E `test_a_waiting_dot_keeps_focus_on_the_bubble_link` | focus moved to `body` → stays in the bubble |
 | N5 | One row too big for the reply made `get_log` return nothing, and the panel said there was no log | Text and link titles are cut when stored (2000 and 300 characters); a row that still does not fit is left out and the rest are sent; the panel says "일부 기록을 생략했어요." when rows were left out | `test_long_text_fields_are_cut_when_stored`, `test_get_log_skips_a_row_too_big_for_the_reply_and_keeps_the_rest`, `test_get_log_with_a_long_title_returns_every_row`, `log_notice.test.js` | `rows: []` → the other rows |
@@ -255,6 +255,17 @@ At `d625fbb57dbc1a74963fad1a3a5027d81b436620`, a clean source archive built and 
 Each Chrome process started a relay. One core status response showed three distinct connected profile IDs with a shared extension ID. In the first test profile, Chrome showed the history permission prompt. After Allow, `chrome.permissions.contains` returned `true` and the open side panel showed “허용됨”. The other two profiles still lacked the permission.
 
 The isolated run supplies the three-profile evidence. The owner checks the default host path, app launch and one normal Chrome profile on the PR head to be merged. The exact-head owner results will be recorded in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2).
+
+## Usual Google Chrome observation
+
+On December 4, 2026, the owner authorized computer-use verification in their existing macOS account. The app and extension were built from runtime source `55897d7924b788934f9d70a42998f735361ff107` on macOS 27.2. The test used a local synthetic page. Existing app and profile data were preserved.
+
+- Strict codesign verification passed for the new app under `~/Applications`. A bundle-ID launch probe resolved to that signed app and started its core using a disposable data path.
+- The regular-account installer ran with `install --browser chrome --extension-id hcdlhofaldajpddckbdlldojoahghofg` and wrote the default Chrome native messaging manifest. The relay configuration used `open -g -b dev.memexinbrowser.app`.
+- Chrome's Extensions page showed `hcdlhofaldajpddckbdlldojoahghofg` after loading the unpacked extension in one regular profile. The relay started the signed app and connected. `mib status --json` showed one distinct connected profile, and the side panel displayed “코어에 연결되어 있어요.”
+- Chrome showed the optional history prompt. After Allow, the side panel displayed “허용됨”. Evidence records the prompt and panel outcomes without browsing URLs, history or profile names.
+
+The earlier isolated test supplies the three-profile result. Local E2E and signing for the previous candidate are in the [preflight at `3ce0d1e`](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2#issuecomment-7400890799). The runtime candidate passed [GitHub CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47281198108). Record the final merge head and verify its CI separately in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2).
 
 ## Owner checks in a real Chrome
 

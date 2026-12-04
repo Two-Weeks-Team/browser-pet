@@ -5,7 +5,7 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 | Stage | Version | Status |
 |---|---|---|
 | M0 Measurements | none | Text and index baselines complete. Image target pending. |
-| M1 Soul | 0.1.0 | In review. Isolated Chrome checks passed. Owner confirmation pending. |
+| M1 Soul | 0.1.0 | In review. Isolated and usual Chrome checks passed. |
 | M2a Memory: capture and search | 0.2.0 | Planned |
 | M2b Memory: wiki, feed record, dashboard | 0.3.0 | Planned |
 | M2c First installable release | 0.4.0 | Planned |
@@ -91,7 +91,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 **Verification.** Run the Chrome for Testing suite with its five disposable profiles for criteria 1–5. Three profiles cover the connection criterion. Two support typing and speech fixtures. Check the connection and log rows, time the `soul.md` reload, and capture the bubble and dot behaviour. For criteria 1 and 6, use the isolated Google Chrome run to confirm three simultaneous connections with distinct profile IDs and the same extension ID. Check the default manifest and the signed app's bundle-ID launch in the owner's usual macOS account. The owner uses their usual Chrome to confirm the extension connects and the side panel shows the granted state after accepting the optional history permission. Record the isolated and owner results separately.
 
-**Recorded status.** [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) at `d625fbb` passed [CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47223469003). Its [acceptance record](https://github.com/Two-Weeks-Team/memex-in-browser/blob/d625fbb57dbc1a74963fad1a3a5027d81b436620/docs/M1_ACCEPTANCE.md#owner-checks-in-a-real-chrome) reports 22 locally passing E2E tests and successful local app signing. A separate Google Chrome run at `d625fbb` used three disposable user-data directories and a path-specific native host and app launch. It observed three distinct profile IDs connected through the installed relay, one extension ID and a granted history permission with side panel confirmation. The default-install check for criteria 1, 6 and 7 is in the owner's usual Chrome profiles. Record the owner's report and the connection count against the PR head.
+**Recorded status.** [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) has separate evidence for three isolated Google Chrome connections and for the usual Chrome check using the default host. The latter started the new signed app, connected one regular profile and showed “허용됨” after Allow. The runtime source `55897d7` passed [CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47281198108). [Acceptance evidence](M1_ACCEPTANCE.md#usual-google-chrome-observation).
 
 ## M2a Memory: capture and search — 0.2.0
 
@@ -101,7 +101,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 1. Twenty sites on the exclusion test list and a private window store zero page text. Search results pages, search suggestions and query-bearing search targets are excluded from capture and history import.
 2. Five test pages containing secret patterns are not stored.
-3. On a fixed synthetic corpus with registered expected matches, 30 re-find queries reach recall@5 of 0.8 or higher.
+3. On a fixed synthetic corpus with registered expected matches, 30 re-find queries reach recall@5 of 0.8 or higher. The owner saves a selected page in their usual Chrome, restarts the app, finds the record, and opens the original page.
 4. Capturing 300 pages in a row empties the embedding queue within 10 minutes, with the app's footprint at 2.5 GB or less.
 5. During the automated synthetic acceptance run, the core makes zero observed connections outside the allow list. Record the observation interval, exercised paths, allowed destinations and observation limits.
 6. Deleting and rebuilding the vector shard gives the same ranking for the same 30 queries.
