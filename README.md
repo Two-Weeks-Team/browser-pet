@@ -33,8 +33,11 @@ Turn on YouTube recording in the dashboard for each Chrome profile you want to i
 
 Use an Apple Silicon Mac with at least 16 GB of memory, Google Chrome, Xcode with Swift 6.2 or later and the Metal Toolchain, and Rust installed through rustup.
 
+Run these commands from the macOS account that will use Memex. If Memex is already running, choose **종료** from its Mac menu bar before upgrading.
+
 ```sh
 xcodebuild -downloadComponent MetalToolchain
+xcrun metal --version
 rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
 export RUSTUP_TOOLCHAIN=1.100.0
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -62,7 +65,7 @@ Source build and model setup fetch code and pinned model files. Capture, indexin
 
 ## Uninstall
 
-Remove the extension from each Chrome profile under `chrome://extensions`. Choose **종료** from the Mac menu bar app, then run this from the source checkout:
+Remove the extension from each Chrome profile under `chrome://extensions`. Choose **종료** from the Mac menu bar app. Leave the app and its data folder in place, then run this from the source checkout:
 
 ```sh
 scripts/uninstall.sh --purge

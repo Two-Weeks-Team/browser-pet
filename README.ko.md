@@ -4,7 +4,7 @@
 
 Chrome에서 읽은 것을 Mac에 저장하는 개인 메모리입니다. 페이지 구석의 작은 고양이가 그 기록이 지금 필요할 때 알려 줍니다. 후속 단계에서는 사람과 AI가 선택한 기록을 [하나의 공동 기억](docs/VISION.md#one-memory-for-the-memex-family)에 저장합니다.
 
-> **상태: 사전 알파.** [M1 소울](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0)을 이후 M2a에서 개인 기억 저장·검색을, M2b에서 읽기 대시보드를 출시했습니다. [M1 수용 검증 기록](docs/M1_ACCEPTANCE.md)을 확인할 수 있습니다. M2c는 소스 설치와 제거 스크립트를 제공하는 첫 릴리스입니다.
+> **상태: 사전 알파.** [M1 소울](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0) 이후 M2a에서 개인 기억 저장·검색을, M2b에서 읽기 대시보드를 출시했습니다. [M1 수용 검증 기록](docs/M1_ACCEPTANCE.md)을 확인할 수 있습니다. M2c는 소스 설치와 제거 스크립트를 제공하는 첫 릴리스입니다.
 
 ## 기능
 
@@ -33,8 +33,11 @@ Chrome에서 읽은 것을 Mac에 저장하는 개인 메모리입니다. 페이
 
 메모리 16 GB 이상의 Apple Silicon Mac과 Google Chrome이 필요합니다. Swift 6.2 이상을 제공하는 Xcode와 Metal Toolchain, rustup으로 설치한 Rust를 준비합니다.
 
+Memex를 사용할 macOS 계정에서 실행합니다. 기존 Memex를 업데이트한다면 Mac 메뉴 막대에서 **종료**를 먼저 누릅니다.
+
 ```sh
 xcodebuild -downloadComponent MetalToolchain
+xcrun metal --version
 rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
 export RUSTUP_TOOLCHAIN=1.100.0
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -62,7 +65,7 @@ SQLCipher 데이터베이스에 수집 대상 URL과 제목·본문, 이미지 �
 
 ## 제거
 
-`chrome://extensions`에서 각 프로필의 Memex 확장을 삭제합니다. Mac 메뉴 막대의 Memex에서 **종료**를 누른 뒤 소스 폴더에서 실행합니다.
+`chrome://extensions`에서 각 프로필의 Memex 확장을 삭제합니다. Mac 메뉴 막대의 Memex에서 **종료**를 누릅니다. 앱과 데이터 폴더를 그대로 둔 채 소스 폴더에서 실행합니다.
 
 ```sh
 scripts/uninstall.sh --purge
