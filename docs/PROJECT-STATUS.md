@@ -7,14 +7,14 @@ Reviewed on 2026-12-04. The [first stored decision](decisions/0001-store-project
 | Item | State and scope | Next evidence |
 |---|---|---|
 | [PR #1](https://github.com/Two-Weeks-Team/memex-in-browser/pull/1) | Open. Vision, roadmap, versioning and the project decision record. The branch includes the independent review and the decision it prompted. | Reconcile its README and changelog with PR #2 when integrating the branches. |
-| [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) | Open. M1 Soul at `d625fbb`. [CI passed](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47223469003). The acceptance record reports 22 passing Chrome for Testing E2E cases and a locally signed app. A separate Google Chrome run with disposable data also observed three native connections and a granted history permission. | Repeat the default native host install, three-profile connection and history permission check on the final candidate in a clean macOS account. |
+| [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) | Open. M1 Soul at `d625fbb`. [CI passed](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47223469003). The acceptance record reports 22 passing Chrome for Testing E2E cases and a locally signed app. A separate Google Chrome run used three disposable user-data directories, a path-specific native host install and an explicit app path. It observed three simultaneous profile connections, one extension ID and the granted history permission in the side panel. | Repeat the default native host install, three-profile connection and history permission check on the final candidate in a clean macOS account. |
 | [Issue #3](https://github.com/Two-Weeks-Team/memex-in-browser/issues/3) | Open under M2a. Simplification of native host installation and recovery. | Keep install, interrupted recovery and ownership checks passing before changing the existing implementation. |
 
 Complete M1 acceptance before relying on its release. The proposed M5a and M5b versions remain in the roadmap. Their GitHub milestones can be registered when those stages are scheduled.
 
 ## First memory recovery
 
-On 2026-12-04, a fresh Codex session read `d9ea845bec7cf91846e70ab4d6f7999d00954100:docs/decisions/0001-store-project-memory.md` with `git show`. It recovered the decision, rationale, origin and next step from that record. The session reported an active goal and began preparing the remaining M1 checks against the current PR #2 head. This verifies recovery from the repository. M5a covers import and retrieval through the product.
+On 2026-12-04, a fresh Codex session read `d9ea845bec7cf91846e70ab4d6f7999d00954100:docs/decisions/0001-store-project-memory.md` with `git show`. It recovered the decision, rationale, origin and next step from that record. The recovered next step was M1 acceptance against the current PR #2 head. This verifies recovery from the repository. M5a covers import and retrieval through the product.
 
 ## Review decisions
 

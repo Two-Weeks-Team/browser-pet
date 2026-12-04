@@ -1,6 +1,6 @@
 # Roadmap
 
-The stages build from the cat's behaviour and personal memory to AI access, voice, and shared memory. Release stages proceed in order. The roadmap has no dates. Performance targets come from measurements. Each release stage ships as one pull request and one minor version ([versioning](VERSIONING.md)). Track release stages with [GitHub milestones](https://github.com/Two-Weeks-Team/memex-in-browser/milestones). We already store project decisions in the repository, starting with [decision 0001](decisions/0001-store-project-memory.md).
+The stages build from the cat's behaviour and personal memory to AI access, voice, and shared memory. A stage starts after the previous stage meets its exit criteria. The roadmap has no dates. Performance targets come from measurements. Each release stage ships as one pull request and one minor version ([versioning](VERSIONING.md)). Track release stages with [GitHub milestones](https://github.com/Two-Weeks-Team/memex-in-browser/milestones). We already store project decisions in the repository, starting with [decision 0001](decisions/0001-store-project-memory.md).
 
 | Stage | Version | Status |
 |---|---|---|
@@ -41,7 +41,7 @@ Chrome profile C ─ extension ─┘                         │ Unix socket (m
 - The personal memory core opens no TCP port. M5b defines how shared records move between members.
 - The extension draws the cat in a shadow DOM at the bottom right of the page and uses the Chrome side panel for search and the speech log.
 
-## M0 Measurements (done)
+## M0 Measurements
 
 Throwaway tests on an Apple M1 Max with 64 GB, macOS 27.2, using 120 hand-written documents (60 Korean, 60 English) and no user data.
 
@@ -89,9 +89,9 @@ Text comes from templates filled with values from the evidence records; numbers,
 6. Installing the native messaging manifest works on macOS 27.2.
 7. Requesting `history` as an optional permission works.
 
-**Verification.** Run the Chrome for Testing suite with its five disposable profiles for criteria 1–5. Three profiles cover the connection criterion. Two support typing and speech fixtures. Check the connection and log rows, time the `soul.md` reload, and capture the bubble and dot behaviour. For criteria 1 and 6, install the signed app and native host on macOS 27.2 and confirm that three standard Google Chrome profiles connect with distinct profile IDs and the same extension ID. For criterion 7, accept the Chrome permission prompt and verify both the granted state and the side panel's confirmation.
+**Verification.** Run the Chrome for Testing suite with its five disposable profiles for criteria 1–5. Three profiles cover the connection criterion. Two support typing and speech fixtures. Check the connection and log rows, time the `soul.md` reload, and capture the bubble and dot behaviour. For criteria 1 and 6, use a clean macOS 27.2 account, the signed app, the default native manifest location and the app's bundle-ID launch. Create three profiles in one Google Chrome user-data directory and load the extension through `chrome://extensions` in each profile. Confirm simultaneous connections with distinct profile IDs and the same extension ID. For criterion 7, accept the Chrome permission prompt and verify the granted state and the side panel's confirmation in that account.
 
-**Recorded status.** [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) at `d625fbb` passed [CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47223469003). Its [acceptance record](https://github.com/Two-Weeks-Team/memex-in-browser/blob/d625fbb57dbc1a74963fad1a3a5027d81b436620/docs/M1_ACCEPTANCE.md#owner-checks-in-a-real-chrome) reports 22 locally passing E2E tests and successful local app signing. The three-profile connection through the installed host remains pending in standard Google Chrome. The history request reached the prompt, so criterion 7 is partial until the grant and side panel confirmation are observed.
+**Recorded status.** [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) at `d625fbb` passed [CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47223469003). Its [acceptance record](https://github.com/Two-Weeks-Team/memex-in-browser/blob/d625fbb57dbc1a74963fad1a3a5027d81b436620/docs/M1_ACCEPTANCE.md#owner-checks-in-a-real-chrome) reports 22 locally passing E2E tests and successful local app signing. A separate Google Chrome run at `d625fbb` used three disposable user-data directories and a path-specific native host and app launch. It observed three distinct profile IDs connected through the installed relay, one extension ID and a granted history permission with side panel confirmation. Criteria 1, 6 and 7 remain pending for the default installation on the commit to be merged.
 
 ## M2a Memory: capture and search — 0.2.0
 
@@ -99,7 +99,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 **Exit criteria**
 
-1. Twenty sites on the exclusion test list and a private window store zero page text.
+1. Twenty sites on the exclusion test list and a private window store zero page text. Search results pages, search suggestions and query-bearing search targets are excluded from capture and history import.
 2. Five test pages containing secret patterns are not stored.
 3. On two weeks of real use, 30 re-find queries reach recall@5 of 0.8 or higher.
 4. Capturing 300 pages in a row empties the embedding queue within 10 minutes, with the app's footprint at 2.5 GB or less.
@@ -115,7 +115,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 **Verification**
 
-- For criteria 1, 2 and 8–11, visit seeded pages with known clicks, inputs, regions, images and exclusion cases. Inspect persisted records and compare captured values with the test manifest and manual timing.
+- For criteria 1, 2 and 8–11, visit seeded pages with known clicks, inputs, regions, images and exclusion cases. Inspect persisted records and compare captured values with the test manifest and manual timing. Use unique search terms in synthetic YouTube and web-search fixtures, including URLs, titles, suggestion clicks and imported visits. Check for zero copies in the database, keyword index, embedding inputs and logs.
 - For criteria 3, 6, 7 and 12, record expected matches before running the queries. Include target pages from multiple profiles and Korean and English queries. Compare rankings before and after rebuild and repeat the searches for a deleted page.
 - For criteria 4 and 5, record queue and memory measurements during the 300-page run. Observe the core's network activity for two weeks and compare each connection with the allow list.
 - For criterion 13, inspect a copy of the protected stores from a disposable account without its Keychain item. Restore the key and verify that the same records can be read through the app.
@@ -159,11 +159,11 @@ Text comes from templates filled with values from the evidence records; numbers,
 2. Once switched on, Claude Code and Codex find records with `search_memory`.
 3. Fifty test calls all appear in the exposure log.
 4. Pages in excluded categories appear zero times in MCP results.
-5. Local MCP reads enforce the configured client, tool and record scope and log every result. For an external AI, preview and approve the exact outgoing payload and destination before transmitting either an MCP result or a hand-off.
+5. Local MCP reads enforce the configured client, tool and record scope and log every result. A client whose model receives the result outside the Mac is an external AI connection, even if the client runs locally. Preview and approve the exact outgoing payload and destination before transmitting an MCP result or a hand-off through such a connection.
 6. In ten tests, no state-changing action runs without the user's confirmation.
 7. Five pages with hidden instructions trigger zero actions.
 
-**Verification.** Connect fresh Claude Code and Codex sessions to a synthetic library. Check tool availability before and after enabling access, match all 50 calls against the exposure log, and query for excluded fixtures. Test send and cancel for both external MCP results and hand-offs. Verify the destination and payload at the outbound boundary. For criteria 6 and 7, compare the browser action log and final page state across the confirmation and hidden-instruction fixtures.
+**Verification.** Connect fresh Claude Code and Codex sessions to a synthetic library. Check tool availability before and after enabling access, match all 50 calls against the exposure log, and query for excluded fixtures. When a client uses a hosted model, test the external approval rule. Test send and cancel for both external MCP results and hand-offs. Verify the destination and payload at the outbound boundary. For criteria 6 and 7, compare the browser action log and final page state across the confirmation and hidden-instruction fixtures.
 
 ## M4 Voice — 0.6.0
 

@@ -7,3 +7,4 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - Vision, roadmap with stage exit criteria, and versioning plan.
+- First stored project decision, project status and the planned shared project and family memory stages.

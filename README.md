@@ -13,7 +13,7 @@ A personal memory of what you read in Chrome, stored on your Mac. A small cat in
 - **Record your YouTube feed**: after a week, compare topics from feed impressions, recommendations you clicked, and videos you opened from search results. Memex stores the source category and video topic.
 - **Speak only with evidence**: "You read this page 5 days ago in your 'Work' profile, for 12 minutes." No praise, no tips, no small talk.
 
-Besides page text, it records clicks, which parts of a page were on screen and for how long, images you saw, and page features such as page type and price. Typed text, including raw YouTube search terms, mouse movement and screen recordings are excluded. The full list is in [what is recorded](docs/VISION.md#what-is-recorded).
+Besides page text, it records clicks, which parts of a page were on screen and for how long, images you saw, and page features such as page type and price. Typed text, search results pages and search suggestions are excluded, along with mouse movement and screen recordings. The full list is in [what is recorded](docs/VISION.md#what-is-recorded).
 
 ## How it is built
 

@@ -16,7 +16,7 @@ Recover this record from a fresh session, confirm the decision and its source, a
 
 ## Sources
 
-- Project direction and approval were stated by the project owner in the Memex planning discussion on 2026-12-04. This note stores the approved project decision in the repository.
+- Project direction and approval were stated by the project owner in the private Memex planning discussion on 2026-12-04. This note is the public record of that decision.
 - [Vision and the Memex family](../VISION.md#one-memory-for-the-memex-family)
 - [Independent review](../reviews/2026-12-04-vision-roadmap.md)
 - [M1 implementation and acceptance record](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2)

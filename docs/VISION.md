@@ -29,7 +29,7 @@ Our first memory is the decision to [store the project's decisions now](decision
 
 ## Principles
 
-- **Personal memory stays local.** Capture, storage, embeddings, search, the wiki and the feed record run on your Mac. Model setup downloads files. An enabled local client may read the granted scope through MCP. Each transfer to an external AI or to members requires a preview and approval of the exact payload and destination. The personal memory pipeline runs without telemetry, crash reporting or cloud inference.
+- **Personal memory stays local.** Capture, storage, embeddings, search, the wiki and the feed record run on your Mac. Model setup downloads files. An enabled client whose model runs on the Mac may read the granted scope through MCP. A client that sends a result to a model outside the Mac counts as an external AI connection, even if its application runs locally. Each transfer to an external AI or to members requires a preview and approval of the exact payload and destination. The personal memory pipeline runs without telemetry, crash reporting or cloud inference.
 - **The personal memory pipeline runs in the app and extension.** The embedding model and both indexes run inside the Mac app. Shared memory has its own transport and access design in M5b.
 - **The cat needs evidence.** Every utterance carries the rule that produced it and the records it is based on (page, time, profile). No praise, no mood check-ins, no generic tips, no "the model found this interesting".
 - **One place decides when to speak.** All speech candidates go through a single arbiter that applies the caps (once per page, three per hour), defers while you are typing, and logs every decision, including the ones it dropped and why.
@@ -41,11 +41,11 @@ Our first memory is the decision to [store the project's decisions now](decision
 
 | Kind | Recorded | Not recorded | Used for |
 |---|---|---|---|
-| Page | URL, title, profile, visit times and count, time on page, readable text, language | Pages on the exclusion list, private windows | Finding pages again, the wiki |
-| Clicks | Links, buttons, tabs, images and videos you clicked: element type, visible text, link target, the region it was in, time | Values typed into fields, keystrokes, password and payment forms | Where you came from, viewed versus clicked |
+| Page | URL, title, profile, visit times and count, time on page, readable text, language | Pages on the exclusion list, private windows, search results pages including their URLs, titles and content | Finding pages again, the wiki |
+| Clicks | Links, buttons, tabs, images and videos you clicked: element type, visible text, link target, the region it was in, time | Values typed into fields, keystrokes, search suggestions and query-bearing search targets, password and payment forms | Where you came from, viewed versus clicked |
 | Regions | The page split into regions (body paragraphs, headings, images, video, comments, recommendation lists, ads): time each region was on screen, how far you scrolled, text you selected or copied | Mouse movement, screen recording | "The part you read" excerpts in results, telling finished reads from skimmed ones |
 | Images | Photos, thumbnails and charts visible for 2 seconds or more: a 256 px thumbnail cut from what was on screen (encrypted), an image embedding, alt text, source URL | Icons, ads, tracking pixels, images on excluded sites | Finding images by description ("the photo of a red chair"), images in wiki topics |
-| Page features | Page type (article, product, video, document, search results, forum), what the page states about itself (Open Graph, schema.org: product name, price, author, date, rating), how you arrived (search, link, recommendation, typed, revisit), share read | Account details, cookies | Dashboard filters ("time on product pages", "price ranges you look at"), topic grouping |
+| Page features | Page type (article, product, video, document, forum), what the page states about itself (Open Graph, schema.org: product name, price, author, date, rating), how you arrived (search, link, recommendation, typed, revisit), share read | Account details, cookies | Dashboard filters ("time on product pages", "price ranges you look at"), topic grouping |
 | YouTube feed | Video impressions, recommendation clicks, and topics from videos opened from search results | Raw search terms, including terms in search-result titles and URLs | Comparing recommendations with topics explored through direct search |
 
 Banking, finance, health, private windows, `chrome://`, `file://` and private network addresses are excluded by default, and you can add your own domains and URL patterns. Pages containing secrets (API keys, tokens, private keys) are not stored. The same rules apply to clicks, regions, images and features. Filters can miss things, so the database is also encrypted and you can delete by page, domain, period or profile.
@@ -73,7 +73,7 @@ The first product is for people on Apple Silicon Macs with 16 GB of memory or mo
 - iPhone, iPad and Android.
 - Browsers other than Chrome, operating systems other than macOS, Intel Macs.
 - Sharing selected records across Macs. Device IDs preserve where records originated.
-- Re-downloading the text of pages from before installation. Imported history has URL and title only.
+- Re-downloading the text of pages from before installation. Imported history keeps the URL and title of eligible pages. The search results exclusion also applies to imported visits.
 - Screen recording, accessibility-tree capture, mail and calendar.
 
 ## What would count as failure, even if it runs
