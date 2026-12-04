@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cat sketches</title>
+<style>
+  :root { --fg:#1d1d1f; --muted:#6e6e73; --bg:#fafafa; --line:#d2d2d7; }
+  body { margin:0; padding:24px 16px; background:var(--bg); color:var(--fg); font:15px/1.55 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif; }
+  main { max-width:1200px; margin:0 auto; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  h2 { font-size:18px; margin:32px 0 4px; }
+  h3 { font-size:13px; font-weight:600; margin:0 0 8px; }
+  p { margin:0 0 12px; color:var(--muted); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr)); gap:12px; }
+  .panel { border:1px solid var(--line); border-radius:10px; padding:12px; overflow-x:auto; }
+  .panel.light { background:#ffffff; color:#1d1d1f; }
+  .panel.dark { background:#1d1d1f; color:#f5f5f7; border-color:#424245; }
+  .row { display:flex; gap:12px; align-items:flex-end; }
+  figure { margin:0; text-align:center; }
+  figcaption { font-size:12px; margin-top:4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>고양이 시안 세 가지</h1>
+  <p>화풍, 비율, 표정이 서로 다른 시안이에요. 각 시안은 다섯 상태(쉬는 중, 기록 중, 기록 안 함, 말풍선, 점 표시)를 64px과 128px로, 밝은 배경과 어두운 배경에 보여 줘요. 모두 이 저장소를 위해 새로 그린 SVG예요.</p>
+<section>
+  <h2>A. 떡 고양이</h2>
+  <p>낮고 넓은 식빵 자세. 외곽선 없이 평면으로 칠했고, 작은 둥근 귀와 점 눈을 가졌어요.</p>
+  <div class="grid">
+    <div class="panel light"><h3>밝은 배경 · 64px</h3><div class="row"><figure><img src="a.svg#idle" width="64" height="64" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="a.svg#recording" width="64" height="64" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="a.svg#not_recording" width="64" height="64" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="a.svg#bubble" width="64" height="64" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="a.svg#dot" width="64" height="64" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel dark"><h3>어두운 배경 · 64px</h3><div class="row"><figure><img src="a.svg#idle" width="64" height="64" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="a.svg#recording" width="64" height="64" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="a.svg#not_recording" width="64" height="64" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="a.svg#bubble" width="64" height="64" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="a.svg#dot" width="64" height="64" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel light"><h3>밝은 배경 · 128px</h3><div class="row"><figure><img src="a.svg#idle" width="128" height="128" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="a.svg#recording" width="128" height="128" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="a.svg#not_recording" width="128" height="128" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="a.svg#bubble" width="128" height="128" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="a.svg#dot" width="128" height="128" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel dark"><h3>어두운 배경 · 128px</h3><div class="row"><figure><img src="a.svg#idle" width="128" height="128" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="a.svg#recording" width="128" height="128" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="a.svg#not_recording" width="128" height="128" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="a.svg#bubble" width="128" height="128" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="a.svg#dot" width="128" height="128" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+  </div>
+</section>
+<section>
+  <h2>B. 종이접기 고양이</h2>
+  <p>종이로 접은 듯 직선과 삼각형으로 만든 앉은 자세. 종이 색 바탕에 한 가지 색 선으로 그렸어요.</p>
+  <div class="grid">
+    <div class="panel light"><h3>밝은 배경 · 64px</h3><div class="row"><figure><img src="b.svg#idle" width="64" height="64" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="b.svg#recording" width="64" height="64" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="b.svg#not_recording" width="64" height="64" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="b.svg#bubble" width="64" height="64" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="b.svg#dot" width="64" height="64" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel dark"><h3>어두운 배경 · 64px</h3><div class="row"><figure><img src="b.svg#idle" width="64" height="64" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="b.svg#recording" width="64" height="64" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="b.svg#not_recording" width="64" height="64" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="b.svg#bubble" width="64" height="64" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="b.svg#dot" width="64" height="64" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel light"><h3>밝은 배경 · 128px</h3><div class="row"><figure><img src="b.svg#idle" width="128" height="128" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="b.svg#recording" width="128" height="128" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="b.svg#not_recording" width="128" height="128" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="b.svg#bubble" width="128" height="128" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="b.svg#dot" width="128" height="128" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel dark"><h3>어두운 배경 · 128px</h3><div class="row"><figure><img src="b.svg#idle" width="128" height="128" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="b.svg#recording" width="128" height="128" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="b.svg#not_recording" width="128" height="128" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="b.svg#bubble" width="128" height="128" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="b.svg#dot" width="128" height="128" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+  </div>
+</section>
+<section>
+  <h2>C. 달얼굴 고양이</h2>
+  <p>정면 상반신. 넓고 납작한 머리, 큰 초록 눈, 청회색 털과 밝은 주둥이를 가졌어요.</p>
+  <div class="grid">
+    <div class="panel light"><h3>밝은 배경 · 64px</h3><div class="row"><figure><img src="c.svg#idle" width="64" height="64" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="c.svg#recording" width="64" height="64" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="c.svg#not_recording" width="64" height="64" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="c.svg#bubble" width="64" height="64" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="c.svg#dot" width="64" height="64" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel dark"><h3>어두운 배경 · 64px</h3><div class="row"><figure><img src="c.svg#idle" width="64" height="64" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="c.svg#recording" width="64" height="64" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="c.svg#not_recording" width="64" height="64" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="c.svg#bubble" width="64" height="64" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="c.svg#dot" width="64" height="64" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel light"><h3>밝은 배경 · 128px</h3><div class="row"><figure><img src="c.svg#idle" width="128" height="128" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="c.svg#recording" width="128" height="128" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="c.svg#not_recording" width="128" height="128" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="c.svg#bubble" width="128" height="128" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="c.svg#dot" width="128" height="128" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+    <div class="panel dark"><h3>어두운 배경 · 128px</h3><div class="row"><figure><img src="c.svg#idle" width="128" height="128" alt="쉬는 중"><figcaption>쉬는 중</figcaption></figure><figure><img src="c.svg#recording" width="128" height="128" alt="기록 중"><figcaption>기록 중</figcaption></figure><figure><img src="c.svg#not_recording" width="128" height="128" alt="기록 안 함"><figcaption>기록 안 함</figcaption></figure><figure><img src="c.svg#bubble" width="128" height="128" alt="말풍선"><figcaption>말풍선</figcaption></figure><figure><img src="c.svg#dot" width="128" height="128" alt="점 표시"><figcaption>점 표시</figcaption></figure></div></div>
+  </div>
+</section>
+</main>
+</body>
+</html>

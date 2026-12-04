@@ -4,7 +4,7 @@
 
 Chrome에서 읽은 것을 Mac에 저장하는 개인 메모리입니다. 페이지 구석의 작은 고양이가 그 기록이 지금 필요할 때 알려 줍니다. 후속 단계에서는 사람과 AI가 선택한 기록을 [하나의 공동 기억](docs/VISION.md#one-memory-for-the-memex-family)에 저장합니다.
 
-> **상태: 사전 알파.** [M1 소울](docs/ROADMAP.md#m1-soul--010)을 검토 중입니다. 첫 설치용 릴리스는 M2c에서 계획합니다.
+> **상태: 사전 알파.** [M1 소울](docs/ROADMAP.md#m1-soul--010)을 검토 중입니다. [M1 수용 검증 기록](docs/M1_ACCEPTANCE.md)을 확인할 수 있습니다. 첫 설치용 릴리스는 M2c에서 계획합니다.
 
 ## 하려는 일
 

@@ -4,7 +4,7 @@
 
 A personal memory of what you read in Chrome, stored on your Mac. A small cat in the corner of the page tells you when that memory is relevant. Later stages let people and their AI collaborators save selected records in [one shared memory](docs/VISION.md#one-memory-for-the-memex-family).
 
-> **Status: pre-alpha.** [M1 Soul](docs/ROADMAP.md#m1-soul--010) is in review. The first installable release is planned for M2c.
+> **Status: pre-alpha.** [M1 Soul](docs/ROADMAP.md#m1-soul--010) is in review. See the [M1 acceptance record](docs/M1_ACCEPTANCE.md). The first installable release is planned for M2c.
 
 ## What it will do
 

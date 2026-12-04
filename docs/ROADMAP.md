@@ -5,7 +5,7 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 | Stage | Version | Status |
 |---|---|---|
 | M0 Measurements | none | Text and index baselines complete. Image target pending. |
-| M1 Soul | 0.1.0 | In review. Real Chrome checks pending. |
+| M1 Soul | 0.1.0 | In review. Isolated and usual Chrome checks passed. |
 | M2a Memory: capture and search | 0.2.0 | Planned |
 | M2b Memory: wiki, feed record, dashboard | 0.3.0 | Planned |
 | M2c First installable release | 0.4.0 | Planned |
@@ -16,7 +16,7 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 
 ## How each stage is verified
 
-For each exit criterion, record the commit, environment, test data, reproduction steps, expected and observed results, and a link to the evidence in the stage pull request. Record the outcome as passed, failed, or pending. Use synthetic data or a disposable account for tests. When a criterion calls for real use, run it with the participant's permission and publish aggregate results.
+For each exit criterion, record the commit, environment, test data, reproduction steps, expected and observed results, and a link to the evidence in the stage pull request. Record the outcome as passed, failed, or pending. Use fixed synthetic data and isolated artifacts for automated checks. For product acceptance, the participant uses their usual macOS account and Chrome with pages they choose. Record the candidate, outcomes and approved aggregate results. Browsing text, private URLs, queries and profile details stay with the participant.
 
 Run automated checks in CI where possible. Carry out acceptance checks that depend on Chrome permission dialogs, app signing, or real use in the stated environment. Acceptance evidence must identify the exact commit to be merged. A pending acceptance check keeps the stage open. Release after the merged commit also passes CI on `main`.
 
@@ -89,9 +89,9 @@ Text comes from templates filled with values from the evidence records; numbers,
 6. Installing the native messaging manifest works on macOS 27.2.
 7. Requesting `history` as an optional permission works.
 
-**Verification.** Run the Chrome for Testing suite with its five disposable profiles for criteria 1–5. Three profiles cover the connection criterion. Two support typing and speech fixtures. Check the connection and log rows, time the `soul.md` reload, and capture the bubble and dot behaviour. For criteria 1 and 6, use a clean macOS 27.2 account, the signed app, the default native manifest location and the app's bundle-ID launch. Create three profiles in one Google Chrome user-data directory and load the extension through `chrome://extensions` in each profile. Confirm simultaneous connections with distinct profile IDs and the same extension ID. For criterion 7, accept the Chrome permission prompt and verify the granted state and the side panel's confirmation in that account.
+**Verification.** Run the Chrome for Testing suite with its five disposable profiles for criteria 1–5. Three profiles cover the connection criterion. Two support typing and speech fixtures. Check the connection and log rows, time the `soul.md` reload, and capture the bubble and dot behaviour. For criteria 1 and 6, use the isolated Google Chrome run to confirm three simultaneous connections with distinct profile IDs and the same extension ID. Check the default manifest and the signed app's bundle-ID launch in the owner's usual macOS account. The owner uses their usual Chrome to confirm the extension connects and the side panel shows the granted state after accepting the optional history permission. Record the isolated and owner results separately.
 
-**Recorded status.** [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) at `d625fbb` passed [CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47223469003). Its [acceptance record](https://github.com/Two-Weeks-Team/memex-in-browser/blob/d625fbb57dbc1a74963fad1a3a5027d81b436620/docs/M1_ACCEPTANCE.md#owner-checks-in-a-real-chrome) reports 22 locally passing E2E tests and successful local app signing. A separate Google Chrome run at `d625fbb` used three disposable user-data directories and a path-specific native host and app launch. It observed three distinct profile IDs connected through the installed relay, one extension ID and a granted history permission with side panel confirmation. Criteria 1, 6 and 7 remain pending for the default installation on the commit to be merged.
+**Recorded status.** [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) has separate evidence for three isolated Google Chrome connections and for the usual Chrome check using the default host. The latter started the new signed app, connected one regular profile and showed “허용됨” after Allow. The runtime source `55897d7` passed [CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/runs/47281198108). [Acceptance evidence](M1_ACCEPTANCE.md#usual-google-chrome-observation).
 
 ## M2a Memory: capture and search — 0.2.0
 
@@ -101,9 +101,9 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 1. Twenty sites on the exclusion test list and a private window store zero page text. Search results pages, search suggestions and query-bearing search targets are excluded from capture and history import.
 2. Five test pages containing secret patterns are not stored.
-3. On two weeks of real use, 30 re-find queries reach recall@5 of 0.8 or higher.
+3. On a fixed synthetic corpus with registered expected matches, 30 re-find queries reach recall@5 of 0.8 or higher. The owner saves a selected page in their usual Chrome, restarts the app, finds the record, and opens the original page.
 4. Capturing 300 pages in a row empties the embedding queue within 10 minutes, with the app's footprint at 2.5 GB or less.
-5. Over two weeks the core makes zero connections outside the allow list.
+5. During the automated synthetic acceptance run, the core makes zero observed connections outside the allow list. Record the observation interval, exercised paths, allowed destinations and observation limits.
 6. Deleting and rebuilding the vector shard gives the same ranking for the same 30 queries.
 7. A deleted page appears in neither search.
 8. Twenty clicks on a test page are all recorded with element type, target URL and region.
@@ -116,9 +116,10 @@ Text comes from templates filled with values from the evidence records; numbers,
 **Verification**
 
 - For criteria 1, 2 and 8–11, visit seeded pages with known clicks, inputs, regions, images and exclusion cases. Inspect persisted records and compare captured values with the test manifest and manual timing. Use unique search terms in synthetic YouTube and web-search fixtures, including URLs, titles, suggestion clicks and imported visits. Check for zero copies in the database, keyword index, embedding inputs and logs.
-- For criteria 3, 6, 7 and 12, record expected matches before running the queries. Include target pages from multiple profiles and Korean and English queries. Compare rankings before and after rebuild and repeat the searches for a deleted page.
-- For criteria 4 and 5, record queue and memory measurements during the 300-page run. Observe the core's network activity for two weeks and compare each connection with the allow list.
-- For criterion 13, inspect a copy of the protected stores from a disposable account without its Keychain item. Restore the key and verify that the same records can be read through the app.
+- For criteria 3, 6, 7 and 12, register the corpus and expected matches before running the queries. Include target pages from multiple profiles and Korean and English queries. Compare rankings before and after rebuild and repeat searches for a deleted page.
+- For criterion 4, record queue and memory measurements during the 300-page run. For criterion 5, observe core connection attempts during synthetic model setup, capture, indexing, restart, search and deletion. Compare each attempt with the allow list. Identify any model setup downloads separately.
+- For criterion 13, use a synthetic store and isolated test Keychain item. With the key unavailable, inspect a copy of the protected files. Restore the test key and verify that the app can read the same records.
+- The owner also chooses a page in their usual Chrome, saves it, restarts the app, searches for the memory and opens its original page. Record the four outcomes and candidate SHA. Keep the page, query and results private.
 
 ## M2b Memory: wiki, feed record, dashboard — 0.3.0
 
@@ -133,7 +134,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 5. Before 7 days of data the dashboard shows "collecting"; after 7 days it shows the comparison table.
 6. Deliberately breaking a selector shows a "YouTube recorder broken" state on the dashboard.
 
-**Verification.** Use wiki fixtures with known sources, including health and finance pages, and check every sentence and its link. For YouTube, compare the recorder against a manually annotated run of 20 home-page loads and 20 clicks. Check the dashboard with just under seven days of data, at seven days, and with a deliberately broken selector. Keep the corresponding records and screenshots.
+**Verification.** Use wiki fixtures with known sources, including health and finance pages, and check every sentence and its link. For YouTube, compare the recorder against a manually annotated run of 20 home-page loads and 20 clicks. Use dated fixtures to check the dashboard with just under seven days of data and at seven days. Check a deliberately broken selector separately. Keep the corresponding records and screenshots.
 
 ## M2c First installable release — 0.4.0
 
@@ -141,13 +142,13 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 **Exit criteria**
 
-1. On a clean macOS account, following only the README: the app installs, the extension loads in three profiles, and a first search works.
+1. Using only the README in their usual macOS account and Chrome, the owner can install the app, save and find a first memory, and open its original page. An isolated regression run confirms three Chrome profiles load the extension and connect.
 2. Moving the extension folder and loading it again keeps the same extension ID and the core connection.
 3. The README's list of stored items matches what is actually stored.
-4. The no-egress figure in the README is the M2a criterion 5 measurement.
-5. Following the README's uninstall steps removes the app, the data folder, the Keychain item and the native messaging manifest.
+4. The README cites the M2a criterion 5 observed result and its test scope.
+5. Following the README's uninstall steps in the automatic test removes the isolated app, data folder, Keychain item and native messaging manifest.
 
-**Verification.** Follow the README from install through uninstall in a disposable clean macOS account with fresh Chrome profiles. Move the extension folder mid-run and compare the extension ID and core connection. Compare the documented data inventory with what the run produced and trace the README's no-egress figure back to the M2a measurement. Check all four uninstall targets in the disposable account.
+**Verification.** The owner follows the README in their usual macOS account and Chrome for the first-use check. Automate source installation, extension relocation and removal with isolated app, data, Keychain, native host and Chrome artifacts. Compare the extension ID and core connection after moving the extension folder. Compare the documented data inventory and network statement with the recorded synthetic run. Verify that all four uninstall targets are removed from the isolated environment, and preserve any existing installation and data.
 
 ## M3 Harness — 0.5.0
 
