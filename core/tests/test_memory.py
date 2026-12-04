@@ -1,5 +1,6 @@
 """Encrypted memory storage with the app stopped and restarted between reads."""
 
+import json
 import sqlite3
 
 import pytest
@@ -138,3 +139,30 @@ def test_related_pages_use_only_other_recent_saved_readings(tmp_path):
     store.delete_page(recent, url=recent_url)
     assert store.related_pages(URL, now - timedelta(days=30)) is None
     store.close()
+
+
+def test_two_readings_of_one_page_accumulate_and_delete_together(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    path = tmp_path / "memory.sqlite3"
+    t0 = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(days=2)
+    first = {"dwell_ms": 31_000, "clicks": [{"type": "a", "region": 2}]}
+    second = {"dwell_ms": 75_000, "clicks": [{"type": "button", "region": 1}]}
+    store = MemoryStore(path, KEY)
+    identifier = store.save_page(URL, "임대차", TOKEN, "a", reading=first, recorded_at=t0)
+    assert store.save_page(URL, "임대차", TOKEN, "b", reading=second, recorded_at=t1) == identifier
+    store.close()
+
+    reopened = MemoryStore(path, KEY)
+    rows = reopened._db.execute(
+        "SELECT recorded_at, profile_id, reading FROM page_visits WHERE page_id=? ORDER BY recorded_at",
+        (identifier,),
+    ).fetchall()
+    assert [(date, profile, json.loads(reading)) for date, profile, reading in rows] == [
+        (t0.isoformat(), "a", first), (t1.isoformat(), "b", second),
+    ]
+    assert [hit.id for hit in reopened.search_keywords(TOKEN)] == [identifier]
+    assert reopened.delete_page(identifier, url=URL)
+    assert reopened._db.execute("SELECT count(*) FROM page_visits").fetchone() == (0,)
+    reopened.close()
