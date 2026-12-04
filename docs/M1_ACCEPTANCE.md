@@ -248,6 +248,14 @@ The final review of `70c2cf8` found E1 and E2 fixed and two Minor issues, both f
 
 From this review on, a CodeRabbit finding is fixed here only when normal use, one forced kill, or one unexpected file state causes it. Findings that need several data folders using each other's folders, or several faults at once, are answered as out of M1's scope and moved to issue #3.
 
+## Isolated Google Chrome observation
+
+At `d625fbb57dbc1a74963fad1a3a5027d81b436620`, a clean source archive built and passed strict signature verification on macOS 27.2. Three Google Chrome 158.0.8127.108 processes used separate disposable user-data directories. DevTools loaded the same unpacked extension in each process. The native host installer used `--extra-dir` for the three manifests and `--launch-json` to open the temporary signed app by path.
+
+Each Chrome process started a relay. One core status response showed three distinct connected profile IDs with a shared extension ID. In the first test profile, Chrome showed the history permission prompt. After Allow, `chrome.permissions.contains` returned `true` and the open side panel showed “허용됨”. The other two profiles still lacked the permission.
+
+The default manifest location, the bundle-ID app launch and manual extension loading in three profiles under one Chrome user-data directory remain pending on the PR head to be merged. The exact-head default-install results will be recorded in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2).
+
 ## Owner checks in a real Chrome
 
 The agent did not open any real Chrome profile. Please run these on this Mac and tick each one.

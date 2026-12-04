@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- Vision, roadmap with stage exit criteria, and versioning plan.
+- First stored project decision, project status and the planned shared project and family memory stages.
+
 ## [0.1.0] - not released yet
 
 M1 "Soul": the cat, the core on this Mac and the speech rules in `soul.md`. The exit-criteria evidence is in [docs/M1_ACCEPTANCE.md](docs/M1_ACCEPTANCE.md).
