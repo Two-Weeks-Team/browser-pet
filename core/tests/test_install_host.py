@@ -1160,7 +1160,7 @@ def test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_fold
         owner = real_written_here(path, h_)
         if Path(path) == target:
             seen.append(owner)
-        if len(seen) == 2 and not other_install:  # the removal's own check: another install starts right now
+        if len(seen) == 1 and not other_install:  # the only ownership check: another install starts right now
             p = subprocess.Popen([sys.executable, "-c", _INSTALL_SAYING_EACH_LOCK, str(other), str(shared)],
                                  stdout=subprocess.PIPE, text=True)
             other_install.append(p)
@@ -1175,7 +1175,7 @@ def test_a_rollback_and_another_data_folders_install_take_turns_at_a_shared_fold
     rc = ih.main(["uninstall", "--browser", "none", "--extra-dir", str(tmp_path / "nm-none")])
     err = capsys.readouterr().err
     assert rc == 0, err
-    assert seen == [True, True] and other_install
+    assert seen == [True] and other_install
     assert other_install[0].wait(20) == 0
     assert json.loads(target.read_text())["path"] == str(other / "bin" / "mib-relay"), \
         "the other data folder's manifest, written between the check and the removal, was removed"
