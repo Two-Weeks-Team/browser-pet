@@ -69,6 +69,10 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     .expect("static credential patterns are valid")
 });
 
+pub fn contains_secret(value: &str) -> bool {
+    SECRET.is_match(value)
+}
+
 fn tracking(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     key.starts_with("utm_") || matches!(key.as_str(), "fbclid" | "gclid" | "mc_eid")
@@ -204,9 +208,9 @@ pub fn capture_allowed(address: &str, title: &str, body: &str) -> bool {
         && !blocked_query(fragment_query)
         && !blocked_path(&percent_decode_str(url.path()).decode_utf8_lossy())
         && !blocked_path(fragment_path)
-        && !SECRET.is_match(&percent_decode_str(address).decode_utf8_lossy())
-        && !SECRET.is_match(title)
-        && !SECRET.is_match(body)
+        && !contains_secret(&percent_decode_str(address).decode_utf8_lossy())
+        && !contains_secret(title)
+        && !contains_secret(body)
 }
 
 #[cfg(test)]

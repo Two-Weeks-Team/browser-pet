@@ -13,3 +13,5 @@ build/
 /native/target/
 
 /extension/generated/
+
+/native/model/.build/

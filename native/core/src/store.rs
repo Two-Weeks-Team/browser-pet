@@ -1,11 +1,14 @@
+use crate::capture::Observation;
 use crate::{StoreResult, open_memory};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{SecondsFormat, Utc};
 use hmac::{Hmac, Mac};
 use mib_reading_rules::{capture_allowed, normalize_url};
 use regex::Regex;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use sha2::Sha256;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 pub const DIMENSIONS: usize = 256;
@@ -23,6 +26,28 @@ pub struct SearchHit {
 pub struct MemoryStore {
     db: Connection,
     key: [u8; 32],
+    path: PathBuf,
+}
+
+pub enum Pending {
+    Text {
+        id: i64,
+        title: String,
+        body: String,
+    },
+    Image {
+        id: i64,
+        bytes: Vec<u8>,
+        encoded: String,
+    },
+}
+
+#[derive(Serialize)]
+pub struct ImageHit {
+    #[serde(flatten)]
+    pub page: SearchHit,
+    pub alt: String,
+    pub jpeg: String,
 }
 
 fn digest(key: &[u8; 32], canonical: &str) -> [u8; 32] {
@@ -62,7 +87,97 @@ impl MemoryStore {
         Ok(Self {
             db: open_memory(path, &key)?,
             key,
+            path: path.to_owned(),
         })
+    }
+
+    pub fn open_reader(&self) -> StoreResult<Self> {
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        crate::apply_key(&db, &self.key)?;
+        db.execute_batch("PRAGMA temp_store=MEMORY; BEGIN")?;
+        Ok(Self {
+            db,
+            key: self.key,
+            path: self.path.clone(),
+        })
+    }
+
+    pub fn prepare_model(&mut self, revision: &str) -> rusqlite::Result<()> {
+        let previous: Option<(String, u32)> = self
+            .db
+            .query_row(
+                "SELECT revision, dimensions FROM embedding_model LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if previous.is_some_and(|(current, dimensions)| {
+            current == revision && dimensions == DIMENSIONS as u32
+        }) {
+            return Ok(());
+        }
+        let transaction = self.db.transaction()?;
+        transaction.execute_batch(
+            "UPDATE pages SET embedding=NULL, embedding_failed=0;
+             UPDATE page_images SET embedding=NULL, embedding_failed=0;
+             DELETE FROM embedding_model;",
+        )?;
+        transaction.execute(
+            "INSERT INTO embedding_model VALUES(?1,?2)",
+            (revision, DIMENSIONS as u32),
+        )?;
+        transaction.commit()
+    }
+
+    pub fn pending_count(&self) -> rusqlite::Result<i64> {
+        self.db.query_row(
+            "SELECT (SELECT count(*) FROM pages WHERE embedding IS NULL AND embedding_failed=0)
+            + (SELECT count(*) FROM page_images WHERE embedding IS NULL AND embedding_failed=0)",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn next_pending(&self) -> rusqlite::Result<Option<Pending>> {
+        if let Some(text) = self.db.query_row(
+            "SELECT id,title,body FROM pages WHERE embedding IS NULL AND embedding_failed=0 ORDER BY id LIMIT 1",
+            [], |row| Ok(Pending::Text { id: row.get(0)?, title: row.get(1)?, body: row.get(2)? }),
+        ).optional()? {
+            return Ok(Some(text));
+        }
+        self.db.query_row(
+            "SELECT id,thumbnail FROM page_images WHERE embedding IS NULL AND embedding_failed=0 ORDER BY id LIMIT 1",
+            [], |row| {
+                let bytes: Vec<u8> = row.get(1)?;
+                let encoded = STANDARD.encode(&bytes);
+                Ok(Pending::Image { id: row.get(0)?, bytes, encoded })
+            },
+        ).optional()
+    }
+
+    pub fn complete_embedding(
+        &self,
+        work: &Pending,
+        vector: Option<&[f32; DIMENSIONS]>,
+    ) -> rusqlite::Result<()> {
+        let blob = vector.map(|values| {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect::<Vec<_>>()
+        });
+        let failed = vector.is_none();
+        match work {
+            Pending::Text { id, title, body } => self.db.execute(
+                "UPDATE pages SET embedding=?1, embedding_failed=?2 WHERE id=?3 AND title=?4 AND body=?5",
+                (blob, failed, id, title, body),
+            )?,
+            Pending::Image { id, bytes, .. } => self.db.execute(
+                "UPDATE page_images SET embedding=?1, embedding_failed=?2 WHERE id=?3 AND thumbnail=?4",
+                (blob, failed, id, bytes),
+            )?,
+        };
+        Ok(())
     }
 
     pub fn connection(&self) -> &Connection {
@@ -75,6 +190,7 @@ impl MemoryStore {
         title: &str,
         body: &str,
         profile: &str,
+        observation: &Observation,
     ) -> rusqlite::Result<Option<i64>> {
         let (url, title, body) = (url.trim(), title.trim(), body.trim());
         let Some(canonical) =
@@ -102,8 +218,68 @@ impl MemoryStore {
             |row| row.get(0),
         )?;
         record_profile(&transaction, identifier, profile)?;
+        if let Some(reading) = &observation.reading {
+            let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false);
+            transaction.execute(
+                "INSERT INTO page_visits(page_id,profile_id,recorded_at,reading) VALUES (?1,?2,?3,?4)",
+                (identifier, profile, timestamp, reading.to_string()),
+            )?;
+        }
+        for image in &observation.images {
+            transaction.execute(
+                "INSERT INTO page_images(page_id,url,alt,thumbnail) VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(page_id,url) DO UPDATE SET alt=excluded.alt, thumbnail=excluded.thumbnail,
+                 embedding_failed=0, embedding=CASE WHEN page_images.thumbnail=excluded.thumbnail
+                 THEN page_images.embedding END",
+                (identifier, &image.url, &image.alt, &image.jpeg),
+            )?;
+        }
         transaction.commit()?;
         Ok(Some(identifier))
+    }
+
+    pub fn import_history(
+        &mut self,
+        pages: &[(String, String)],
+        profile: &str,
+    ) -> rusqlite::Result<usize> {
+        let mut added = 0;
+        let transaction = self.db.transaction()?;
+        for (url, title) in pages {
+            if !capture_allowed(url, title, "") {
+                continue;
+            }
+            let url = url.trim();
+            let title = title.trim();
+            let Some(canonical) = normalize_url(url) else {
+                continue;
+            };
+            let deleted = transaction
+                .query_row(
+                    "SELECT 1 FROM deleted_pages WHERE url_digest=?1",
+                    [digest(&self.key, &canonical)],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if deleted {
+                continue;
+            }
+            let identifier =
+                if let Some((identifier, _)) = find_canonical(&transaction, &canonical)? {
+                    identifier
+                } else {
+                    let title = if title.is_empty() { url } else { title };
+                    added += 1;
+                    transaction.query_row(
+                    "INSERT INTO pages(url,title,body,page_key) VALUES (?1,?2,'',?3) RETURNING id",
+                    (url, title, canonical), |row| row.get(0),
+                )?
+                };
+            record_profile(&transaction, identifier, profile)?;
+        }
+        transaction.commit()?;
+        Ok(added)
     }
 
     pub fn keywords(&self, query: &str) -> rusqlite::Result<Vec<SearchHit>> {
@@ -123,10 +299,8 @@ impl MemoryStore {
         statement.query_map([expression], hit)?.collect()
     }
 
-    pub fn meaning(&self, query: &[f32; DIMENSIONS]) -> rusqlite::Result<Vec<SearchHit>> {
-        let mut statement = self
-            .db
-            .prepare("SELECT id, embedding FROM pages WHERE embedding IS NOT NULL")?;
+    fn ranked_ids(&self, query: &[f32; DIMENSIONS], sql: &str) -> rusqlite::Result<Vec<i64>> {
+        let mut statement = self.db.prepare(sql)?;
         let mut rows = statement.query([])?;
         let mut best = Vec::with_capacity(SEARCH_LIMIT + 1);
         while let Some(row) = rows.next()? {
@@ -153,12 +327,56 @@ impl MemoryStore {
             });
             best.truncate(SEARCH_LIMIT);
         }
+        Ok(best.into_iter().map(|(identifier, _)| identifier).collect())
+    }
+
+    pub fn meaning(&self, query: &[f32; DIMENSIONS]) -> rusqlite::Result<Vec<SearchHit>> {
+        let identifiers = self.ranked_ids(
+            query,
+            "SELECT id, embedding FROM pages WHERE embedding IS NOT NULL",
+        )?;
         let mut fetch = self
             .db
             .prepare("SELECT id, url, title FROM pages WHERE id=?1")?;
-        best.into_iter()
-            .map(|(identifier, _)| fetch.query_row([identifier], hit))
+        identifiers
+            .into_iter()
+            .map(|identifier| fetch.query_row([identifier], hit))
             .collect()
+    }
+
+    pub fn images(&self, query: &[f32; DIMENSIONS]) -> rusqlite::Result<Vec<ImageHit>> {
+        let identifiers = self.ranked_ids(
+            query,
+            "SELECT id, embedding FROM page_images WHERE embedding IS NOT NULL",
+        )?;
+        let mut fetch = self.db.prepare(
+            "SELECT pages.id, pages.url, pages.title, page_images.alt, page_images.thumbnail
+             FROM page_images JOIN pages ON page_images.page_id=pages.id WHERE page_images.id=?1",
+        )?;
+        identifiers
+            .into_iter()
+            .map(|identifier| {
+                fetch.query_row([identifier], |row| {
+                    Ok(ImageHit {
+                        page: hit(row)?,
+                        alt: row.get(3)?,
+                        jpeg: STANDARD.encode(row.get_ref(4)?.as_blob()?),
+                    })
+                })
+            })
+            .collect()
+    }
+
+    pub fn exists(&self, hit: &SearchHit) -> rusqlite::Result<bool> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT 1 FROM pages WHERE id=?1 AND url=?2",
+                (hit.id, &hit.url),
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     pub fn delete(&mut self, identifier: i64, url: &str) -> rusqlite::Result<bool> {

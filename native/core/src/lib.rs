@@ -24,13 +24,7 @@ pub fn open_memory(path: &Path, key: &[u8; 32]) -> StoreResult<Connection> {
     }
 
     let mut connection = Connection::open(path)?;
-    let encoded = key
-        .iter()
-        .fold(String::with_capacity(64), |mut output, byte| {
-            write!(output, "{byte:02x}").expect("writing to a String cannot fail");
-            output
-        });
-    connection.execute_batch(&format!("PRAGMA key = \"x'{encoded}'\";"))?;
+    apply_key(&connection, key)?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != 0 && version != SCHEMA_VERSION {
         return Err(format!("unsupported memory schema version {version}").into());
@@ -54,3 +48,18 @@ pub fn open_memory(path: &Path, key: &[u8; 32]) -> StoreResult<Connection> {
 pub mod store;
 
 pub mod wire;
+
+pub mod embedding;
+
+fn apply_key(connection: &Connection, key: &[u8; 32]) -> rusqlite::Result<()> {
+    let encoded = key
+        .iter()
+        .fold(String::with_capacity(64), |mut output, byte| {
+            write!(output, "{byte:02x}").expect("writing to a String cannot fail");
+            output
+        });
+    connection.execute_batch(&format!("PRAGMA key = \"x'{encoded}'\";"))?;
+    Ok(())
+}
+
+pub mod capture;

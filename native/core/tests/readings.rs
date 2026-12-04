@@ -1,3 +1,4 @@
+use mib_core::capture::Observation;
 use mib_core::store::{DIMENSIONS, MemoryStore};
 use std::path::PathBuf;
 
@@ -11,7 +12,13 @@ fn one_rust_store_saves_reopens_and_deletes_canonical_readings() {
     let id = {
         let mut store = MemoryStore::open(&path, key).unwrap();
         let id = store
-            .save(original, "임대차", "합성 안내", "a")
+            .save(
+                original,
+                "임대차",
+                "합성 안내",
+                "a",
+                &Observation::default(),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -20,7 +27,8 @@ fn one_rust_store_saves_reopens_and_deletes_canonical_readings() {
                     &format!("{original}?utm_source=b"),
                     "임대차",
                     "합성 안내",
-                    "b"
+                    "b",
+                    &Observation::default(),
                 )
                 .unwrap(),
             Some(id),

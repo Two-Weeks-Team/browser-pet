@@ -1,5 +1,7 @@
 use chrono::{SecondsFormat, Utc};
 use fs2::FileExt;
+use mib_core::capture::Observation;
+use mib_core::embedding::{Index, Model, SWIFT_MODEL_REVISION};
 use mib_core::store::MemoryStore;
 use mib_core::wire::{PROTOCOL, read_frame, send_frame};
 use serde_json::{Value, json};
@@ -20,6 +22,7 @@ const BUSY: u8 = 3;
 
 struct Core {
     memory: Option<MemoryStore>,
+    index: Option<Arc<Index>>,
     connections: HashMap<String, (String, usize)>,
     device: String,
 }
@@ -31,6 +34,7 @@ impl Core {
             "type": "status", "profiles": profiles, "soul_name": "보리", "soul_version": "unconfigured",
             "soul_error": null, "protocol": PROTOCOL, "version": VERSION,
             "memory_available": self.memory.is_some(),
+            "embedding_pending": self.memory.as_ref().and_then(|memory| memory.pending_count().ok()),
         })
     }
 
@@ -111,7 +115,8 @@ impl Core {
                 let (Some(url), Some(title), Some(body)) = fields else {
                     return error("bad_capture");
                 };
-                match memory.save(url, title, body, profile) {
+                let observation = Observation::from_message(message);
+                match memory.save(url, title, body, profile, &observation) {
                     Ok(Some(page)) => {
                         json!({"type": "memory_saved", "req_id": request, "page_id": page})
                     }
@@ -136,6 +141,27 @@ impl Core {
                     },
                     "meaning" | "image" => error("meaning_unavailable"),
                     _ => error("bad_request"),
+                }
+            }
+            "import_history" => {
+                let Some(items) = message["pages"]
+                    .as_array()
+                    .filter(|items| items.len() <= 25)
+                else {
+                    return error("bad_request");
+                };
+                let pages = items
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((
+                            entry["url"].as_str()?.to_owned(),
+                            entry["title"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                match memory.import_history(&pages, profile) {
+                    Ok(added) => json!({"type":"memory_imported","req_id":request,"added":added}),
+                    Err(_) => error("memory_unavailable"),
                 }
             }
             "delete_memory" => {
@@ -210,6 +236,72 @@ fn session(mut stream: UnixStream, core: &Mutex<Core>) -> io::Result<()> {
     result
 }
 
+fn semantic_search(core: &Mutex<Core>, message: &Value, images: bool) -> Value {
+    let error = |code| json!({"type":"memory_error", "req_id": message["req_id"], "code": code});
+    let Some(request) = message["req_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 64)
+    else {
+        return json!({"type":"memory_error", "code":"bad_request"});
+    };
+    let Some(query) = message["query"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.chars().count() <= 500)
+    else {
+        return error("bad_query");
+    };
+    let (reader, index) = {
+        let Ok(state) = core.lock() else {
+            return error("memory_unavailable");
+        };
+        let Some(memory) = &state.memory else {
+            return error("memory_unavailable");
+        };
+        let Some(index) = state.index.clone() else {
+            return error("meaning_unavailable");
+        };
+        if memory.pending_count().is_ok_and(|count| count > 0) {
+            return error("meaning_indexing");
+        }
+        let Ok(reader) = memory.open_reader() else {
+            return error("memory_unavailable");
+        };
+        (reader, index)
+    };
+
+    let Ok(vector) = index.search_vector(query) else {
+        return error("meaning_unavailable");
+    };
+    let mut rows = if images {
+        let Ok(hits) = reader.images(&vector) else {
+            return error("memory_unavailable");
+        };
+        hits.into_iter()
+            .map(|row| (row.page.clone(), json!(row)))
+            .collect::<Vec<_>>()
+    } else {
+        let Ok(hits) = reader.meaning(&vector) else {
+            return error("memory_unavailable");
+        };
+        hits.into_iter()
+            .map(|row| (row.clone(), json!(row)))
+            .collect::<Vec<_>>()
+    };
+    let Ok(current) = core.lock() else {
+        return error("memory_unavailable");
+    };
+    let Some(memory) = &current.memory else {
+        return error("memory_unavailable");
+    };
+    rows.retain(|(hit, _)| memory.exists(hit).unwrap_or(false));
+    let results = rows
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect::<Vec<_>>();
+    json!({"type":"memory_results","req_id":request,"results":results})
+}
+
 fn extension_roundtrip(
     stream: &mut UnixStream,
     core: &Mutex<Core>,
@@ -228,11 +320,17 @@ fn extension_roundtrip(
         let Some(kind) = message["type"].as_str() else {
             continue;
         };
+        if kind == "search_memory"
+            && let Some(mode @ ("meaning" | "image")) = message["mode"].as_str()
+        {
+            send_frame(stream, &semantic_search(core, &message, mode == "image"))?;
+            continue;
+        }
         let mut shared = core
             .lock()
             .map_err(|_| io::Error::other("core lock poisoned"))?;
         let reply = match kind {
-            "save_page" | "search_memory" | "delete_memory" => {
+            "save_page" | "search_memory" | "delete_memory" | "import_history" => {
                 Some(shared.memory_reply(profile, kind, &message))
             }
             "get_log" => Some(json!({"type":"log","req_id":message["req_id"],"rows":[]})),
@@ -253,6 +351,11 @@ fn extension_roundtrip(
             }
             _ => None,
         };
+        if matches!(kind, "save_page" | "import_history")
+            && let Some(index) = &shared.index
+        {
+            index.wake();
+        }
         drop(shared);
         if let Some(reply) = reply {
             send_frame(stream, &reply)?;
@@ -295,12 +398,26 @@ fn run(home: PathBuf, key: Option<[u8; 32]>) -> io::Result<ExitCode> {
         Err(error) => return Err(error),
     }
     let device = device_id(&home)?;
-    let memory = key.and_then(|key| MemoryStore::open(&home.join("memory.sqlite3"), key).ok());
+    let mut memory = key.and_then(|key| MemoryStore::open(&home.join("memory.sqlite3"), key).ok());
+    let index = if let Some(store) = &mut memory
+        && let Some(model) = Model::discover(&home)
+    {
+        store
+            .prepare_model(SWIFT_MODEL_REVISION)
+            .map_err(io::Error::other)?;
+        Some(Arc::new(Index::new(model)))
+    } else {
+        None
+    };
     let core = Arc::new(Mutex::new(Core {
         memory,
+        index: index.clone(),
         connections: HashMap::new(),
         device,
     }));
+    if let Some(index) = index {
+        index.start(core.clone(), |core| core.memory.as_mut());
+    }
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, Permissions::from_mode(0o600))?;
     for stream in listener.incoming() {
