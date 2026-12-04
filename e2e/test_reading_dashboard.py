@@ -123,6 +123,8 @@ def test_youtube_impressions_clicks_and_dashboard(env):
         assert sorted(recorded) == sorted(set(recorded) & set(seen))
         assert paired == [(video, video) for video in clicked]
         assert added_search == [(search_video, "food")]
+        with encrypted(env) as db:
+            assert private_query not in "\n".join(db.iterdump())
 
         load_dashboard(panel)
         expect(panel.locator("#youtube-status")).to_contain_text("수집 중")
@@ -155,6 +157,11 @@ def test_youtube_impressions_clicks_and_dashboard(env):
         assert wait(recorder_broken, 12)
         load_dashboard(panel)
         expect(panel.locator("#youtube-status")).to_contain_text("기록기가 화면의 추천 카드를 읽지 못했어요")
+        with encrypted(env) as db:
+            notice = db.execute(
+                "SELECT outcome, evidence_ids FROM utterance_log WHERE rule='feed_ready'"
+            ).fetchone()
+        assert notice and notice[0] == "bubble" and "feed:" in notice[1]
         print(f"YouTube fixture: {len(recorded)}/{len(seen)} visible, {len(paired)}/20 linked, one search click")
     finally:
         page.close()
@@ -217,6 +224,9 @@ def test_wiki_model_links_original_and_excludes_sensitive_pages(env):
         markdown = Path(download.value.path()).read_text()
         assert markdown.count(f"[출처](<{root}park>)") == links.count()
         assert "diagnose" not in markdown and "bank account" not in markdown
+        panel.locator("#refresh").click()
+        expect(panel.locator("#log")).to_contain_text("위키 갱신")
+        expect(panel.locator("#log a").first).to_have_attribute("href", root + "park")
         print(f"Wiki model fixture: {links.count()} source-linked sentences, zero health/finance sentences")
     finally:
         page.close()

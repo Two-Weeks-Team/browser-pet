@@ -13,7 +13,7 @@ static SENTENCES: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone, Serialize)]
 pub struct Candidate {
     pub page_id: i64,
-    pub title: String,
+    pub url: String,
     pub text: String,
 }
 
@@ -78,7 +78,7 @@ pub fn candidates(db: &Connection, key: &str) -> rusqlite::Result<Vec<Candidate>
         {
             candidates.push(Candidate {
                 page_id: source.page_id,
-                title: source.title.clone(),
+                url: source.url.clone(),
                 text: text.into(),
             });
             if candidates.len() == 12 {
@@ -145,7 +145,8 @@ pub fn replace_with_selection(
             )
             .optional()?;
         if current.is_some_and(|(url, title, body)| {
-            capture_allowed(&url, &title, &body)
+            url == candidate.url
+                && capture_allowed(&url, &title, &body)
                 && body.contains(&candidate.text)
                 && !sensitive(&body)
                 && !sensitive(&title)
@@ -161,7 +162,9 @@ pub fn replace_with_selection(
             }
         }
     }
-    transaction.commit()?;
+    if inserted > 0 {
+        transaction.commit()?;
+    }
     Ok(Some(inserted))
 }
 
