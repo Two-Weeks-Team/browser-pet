@@ -151,7 +151,7 @@ def test_two_readings_of_one_page_accumulate_and_delete_together(tmp_path):
     second = {"dwell_ms": 75_000, "clicks": [{"type": "button", "region": 1}]}
     store = MemoryStore(path, KEY)
     identifier = store.save_page(URL, "임대차", TOKEN, "a", reading=first, recorded_at=t0)
-    assert store.save_page(URL, "임대차", TOKEN, "b", reading=second, recorded_at=t1) == identifier
+    assert store.save_page(URL + "?utm_source=fixture", "임대차", TOKEN, "b", reading=second, recorded_at=t1) == identifier
     store.close()
 
     reopened = MemoryStore(path, KEY)

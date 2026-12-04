@@ -210,13 +210,16 @@ class MemoryStore:
         images: list[CapturedImage] | None = None,
     ) -> int:
         with self._db:
+            key = normalize_url(url)
+            existing = self._find_canonical(key)
+            original_url = existing[1] if existing is not None else url
             (page_id,) = self._db.execute(
                 "INSERT INTO pages (url, title, body, page_key) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT (url) DO UPDATE SET title=excluded.title, body=excluded.body, "
                 "embedding=CASE WHEN pages.title=excluded.title AND pages.body=excluded.body "
                 "THEN pages.embedding END "
                 "RETURNING id",
-                (url, title, body, normalize_url(url)),
+                (original_url, title, body, key),
             ).fetchone()
             self._record_profile(page_id, profile_id)
             if reading is not None and recorded_at is not None:
@@ -233,6 +236,9 @@ class MemoryStore:
                 )
         return page_id
 
+    def _find_canonical(self, key: str) -> tuple[int, str] | None:
+        return self._db.execute("SELECT id, url FROM pages WHERE page_key=? ORDER BY id LIMIT 1", (key,)).fetchone()
+
     def _record_profile(self, page_id: int, profile_id: str) -> None:
         self._db.execute(
             "INSERT INTO page_profiles (page_id, profile_id) VALUES (?, ?) "
@@ -244,14 +250,13 @@ class MemoryStore:
         added = 0
         with self._db:
             for page in pages:
-                row = self._db.execute(
-                    "INSERT INTO pages (url, title, body, page_key) VALUES (?, ?, '', ?) "
-                    "ON CONFLICT (url) DO NOTHING RETURNING id",
-                    (page.url, page.title, normalize_url(page.url)),
-                ).fetchone()
+                key = normalize_url(page.url)
+                row = self._find_canonical(key)
                 if row is None:
-                    row = self._db.execute("SELECT id FROM pages WHERE url=?", (page.url,)).fetchone()
-                else:
+                    row = self._db.execute(
+                        "INSERT INTO pages (url, title, body, page_key) VALUES (?, ?, '', ?) RETURNING id, url",
+                        (page.url, page.title, key),
+                    ).fetchone()
                     added += 1
                 self._record_profile(row[0], profile_id)
         return added
