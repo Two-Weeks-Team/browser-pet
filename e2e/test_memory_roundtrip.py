@@ -2,7 +2,9 @@
 
 import json
 import os
+from io import BytesIO
 
+from PIL import Image, ImageDraw
 from playwright.sync_api import expect
 from sqlcipher3 import dbapi2
 
@@ -12,13 +14,29 @@ from memex_in_browser.cli import request
 KEY = b"e" * 32
 URL = "https://memex-fixture.test/reading/lease/"
 INPUTS = "".join(f'<input value="SYNTHETICFORMSECRET{i}">' for i in range(10))
+GALLERY = "".join(f'<img src="assets/photo-{i}.jpg" alt="사진 {i}" width="100" height="76">' for i in range(20))
 PAGE = f"""<!doctype html>
 <meta charset="utf-8">
 <title>임대차를 읽는 합성 페이지</title>
 <main><h1>임대차 갱신</h1><p>기존 임대차 계약을 연장하는 절차를 설명합니다.
 <a href="https://memex-fixture.test/next" onclick="event.preventDefault()">절차 확인</a></p>
 <form>{INPUTS}</form>
-<div contenteditable>SYNTHETICEDITABLESECRET</div></main>"""
+<div contenteditable>SYNTHETICEDITABLESECRET</div>
+<div style="width:500px">{GALLERY}</div>
+<img src="assets/icon.jpg" width="24" height="24" alt="아이콘">
+<img src="assets/ad.jpg" width="100" height="76" alt="광고"></main>"""
+
+
+def image_route(route):
+    name = route.request.url.rsplit("/", 1)[1]
+    size = (24, 24) if name == "icon.jpg" else (300, 250) if name == "ad.jpg" else (200, 152)
+    image = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((8, 8, size[0] - 8, size[1] - 8), fill="darkred")
+    draw.text((12, 12), name, fill="white")
+    png = BytesIO()
+    image.save(png, "JPEG")
+    route.fulfill(content_type="image/jpeg", body=png.getvalue())
 
 
 def restart_memory_core(env):
@@ -33,6 +51,7 @@ def test_saved_page_can_be_found_and_opened_after_core_restart(env):
     ctx = env.contexts["A"]
     route = lambda request: request.fulfill(content_type="text/html; charset=utf-8", body=PAGE)
     ctx.route(URL, route)
+    ctx.route(f"{URL}assets/*", image_route)
     page = ctx.new_page()
     panel = ctx.new_page()
     try:
@@ -52,7 +71,13 @@ def test_saved_page_can_be_found_and_opened_after_core_restart(env):
             db.execute(f"""PRAGMA key = "x'{KEY.hex()}'" """)
             raw, body = db.execute("SELECT reading, body FROM page_visits JOIN pages ON pages.id=page_id").fetchone()
             reading = json.loads(raw)
+            images = db.execute("SELECT url, thumbnail FROM page_images ORDER BY id").fetchall()
         db.close()
+        assert len(images) == 20 and all("/photo-" in url for url, _ in images)
+        assert all(thumbnail.startswith(b"\xff\xd8") and len(thumbnail) <= 18_000 for _, thumbnail in images)
+        for file in env.h.glob("memory.sqlite3*"):
+            assert all(thumbnail not in file.read_bytes() for _, thumbnail in images)
+
         assert "SYNTHETICFORMSECRET" not in body and "SYNTHETICEDITABLESECRET" not in body
         paragraphs = [region for region in reading["regions"] if region["type"] == "p"]
         [paragraph] = paragraphs
@@ -91,6 +116,20 @@ def test_saved_page_can_be_found_and_opened_after_core_restart(env):
         finally:
             original.close()
 
+        if use_meaning:
+            panel.locator("#memory-mode").select_option("image")
+            query.fill("붉은 사진")
+            query.press("Enter")
+            thumbnails = panel.locator("#memory-results img")
+            expect(thumbnails).to_have_count(5, timeout=20000)
+            assert all(item.startswith("data:image/jpeg;base64,") for item in thumbnails.evaluate_all(
+                "(items) => items.map((image) => image.src)",
+            ))
+            panel.locator("#memory-mode").select_option("meaning")
+            query.fill("임대차")
+            query.press("Enter")
+            expect(panel.get_by_role("button", name="기억 삭제")).to_have_count(1, timeout=10000)
+
         panel.once("dialog", lambda dialog: dialog.accept())
         panel.get_by_role("button", name="기억 삭제").click()
         expect(panel.locator("#memory-search-result")).to_have_text("기억을 삭제했어요.")
@@ -105,3 +144,4 @@ def test_saved_page_can_be_found_and_opened_after_core_restart(env):
         panel.close()
         page.close()
         ctx.unroute(URL, route)
+        ctx.unroute(f"{URL}assets/*", image_route)

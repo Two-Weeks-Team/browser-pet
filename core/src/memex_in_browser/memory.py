@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -15,10 +16,10 @@ from pathlib import Path
 import numpy as np
 from sqlcipher3 import dbapi2
 
-from .capture import CapturedPage
+from .capture import CapturedImage, CapturedPage
 from .embeddings import DIMENSIONS
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _VECTOR = struct.Struct(f"<{DIMENSIONS}f")
 _SEARCH_BATCH = 4096
 _MEANING_LIMIT = 5
@@ -34,6 +35,19 @@ WHEN old.title IS NOT new.title OR old.body IS NOT new.body BEGIN
     VALUES ('delete', old.id, old.title, old.body);
     INSERT INTO pages_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
 END;
+"""
+
+_V4_SCHEMA = f"""
+CREATE TABLE page_images (
+    id INTEGER PRIMARY KEY,
+    page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    alt TEXT NOT NULL,
+    thumbnail BLOB NOT NULL,
+    embedding BLOB CHECK (length(embedding) = {_VECTOR.size}),
+    UNIQUE(page_id, url)
+);
+CREATE INDEX page_images_pending ON page_images(id) WHERE embedding IS NULL;
 """
 
 _V3_SCHEMA = """
@@ -92,6 +106,18 @@ class PendingEmbedding:
     body: str
 
 
+@dataclass(frozen=True)
+class PendingImage:
+    id: int
+    thumbnail: bytes
+
+
+@dataclass(frozen=True)
+class ImageHit(MemoryHit):
+    alt: str
+    jpeg: str
+
+
 class MemoryStore:
     def __init__(self, path: Path, key: bytes) -> None:
         if len(key) != 32:
@@ -112,7 +138,10 @@ class MemoryStore:
             if 0 < version < SCHEMA_VERSION:
                 self._backup_before_migration(path, version)
             if version < SCHEMA_VERSION:
-                changes = (_SCHEMA if version == 0 else "") + (_V2_SCHEMA if version < 2 else "") + _V3_SCHEMA
+                changes = "".join(
+                    schema for step, schema in enumerate((_SCHEMA, _V2_SCHEMA, _V3_SCHEMA, _V4_SCHEMA), 1)
+                    if version < step
+                )
                 self._db.executescript(
                     "BEGIN IMMEDIATE;" + changes
                     + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
@@ -142,6 +171,7 @@ class MemoryStore:
     def save_page(
         self, url: str, title: str, body: str, profile_id: str, *,
         reading: dict | None = None, recorded_at: datetime | None = None,
+        images: list[CapturedImage] | None = None,
     ) -> int:
         with self._db:
             (page_id,) = self._db.execute(
@@ -157,6 +187,13 @@ class MemoryStore:
                 self._db.execute(
                     "INSERT INTO page_visits (page_id, profile_id, recorded_at, reading) VALUES (?, ?, ?, ?)",
                     (page_id, profile_id, recorded_at.isoformat(), json.dumps(reading, ensure_ascii=False)),
+                )
+            if images:
+                self._db.executemany(
+                    "INSERT INTO page_images (page_id, url, alt, thumbnail) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (page_id, url) DO UPDATE SET alt=excluded.alt, thumbnail=excluded.thumbnail, "
+                    "embedding=CASE WHEN page_images.thumbnail=excluded.thumbnail THEN page_images.embedding END",
+                    [(page_id, image.url, image.alt, image.thumbnail) for image in images],
                 )
         return page_id
 
@@ -198,7 +235,10 @@ class MemoryStore:
 
 
     def pending_embedding_count(self) -> int:
-        return self._db.execute("SELECT count(*) FROM pages WHERE embedding IS NULL").fetchone()[0]
+        return self._db.execute(
+            "SELECT (SELECT count(*) FROM pages WHERE embedding IS NULL) "
+            "+ (SELECT count(*) FROM page_images WHERE embedding IS NULL)"
+        ).fetchone()[0]
 
     def next_embedding(self) -> PendingEmbedding | None:
         row = self._db.execute(
@@ -213,11 +253,23 @@ class MemoryStore:
                 (_VECTOR.pack(*vector), page.id, page.title, page.body),
             )
 
-    def search_meaning(self, vector: list[float]) -> list[MemoryHit]:
+    def next_image(self) -> PendingImage | None:
+        row = self._db.execute(
+            "SELECT id, thumbnail FROM page_images WHERE embedding IS NULL ORDER BY id LIMIT 1"
+        ).fetchone()
+        return None if row is None else PendingImage(*row)
+
+    def write_image_embedding(self, image: PendingImage, vector: list[float]) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE page_images SET embedding=? WHERE id=? AND thumbnail=?",
+                (_VECTOR.pack(*vector), image.id, image.thumbnail),
+            )
+
+    def _best_ids(self, cursor, vector: list[float]) -> list[int]:
         # Keep one decrypted batch in memory. Unit-length vectors rank by dot product.
         query = np.asarray(vector, dtype=np.float32)
         best: list[tuple[float, int]] = []
-        cursor = self._db.execute("SELECT id, embedding FROM pages WHERE embedding IS NOT NULL")
         while rows := cursor.fetchmany(_SEARCH_BATCH):
             identifiers = np.asarray([identifier for identifier, _ in rows], dtype=np.int64)
             batch = np.frombuffer(b"".join(blob for _, blob in rows), dtype="<f4").reshape(-1, DIMENSIONS)
@@ -227,12 +279,26 @@ class MemoryStore:
                 best + [(-float(scores[i]), int(identifiers[i])) for i in order]
             )[:_MEANING_LIMIT]
 
+        return [identifier for _, identifier in best]
+
+    def search_meaning(self, vector: list[float]) -> list[MemoryHit]:
+        rows = self._db.execute("SELECT id, embedding FROM pages WHERE embedding IS NOT NULL")
         return [
-            MemoryHit(*self._db.execute(
-                "SELECT id, url, title FROM pages WHERE id=?", (identifier,)
-            ).fetchone())
-            for _, identifier in best
+            MemoryHit(*self._db.execute("SELECT id, url, title FROM pages WHERE id=?", (identifier,)).fetchone())
+            for identifier in self._best_ids(rows, vector)
         ]
+
+    def search_images(self, vector: list[float]) -> list[ImageHit]:
+        rows = self._db.execute("SELECT id, embedding FROM page_images WHERE embedding IS NOT NULL")
+        results = []
+        for identifier in self._best_ids(rows, vector):
+            page_id, url, title, alt, thumbnail = self._db.execute(
+                "SELECT pages.id, pages.url, pages.title, page_images.alt, page_images.thumbnail "
+                "FROM page_images JOIN pages ON page_images.page_id=pages.id WHERE page_images.id=?",
+                (identifier,),
+            ).fetchone()
+            results.append(ImageHit(page_id, url, title, alt, base64.b64encode(thumbnail).decode("ascii")))
+        return results
 
     def delete_page(self, identifier: int, *, url: str) -> bool:
         with self._db:

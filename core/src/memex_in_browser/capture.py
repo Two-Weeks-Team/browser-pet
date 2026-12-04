@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import ipaddress
 import re
 from dataclasses import dataclass
+from io import BytesIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 MAX_URL = 4096
@@ -132,3 +135,37 @@ def capture_reading(value: object) -> dict | None:
                 features[name] = field
 
     return {"dwell_ms": dwell_ms, "regions": regions, "clicks": clicks, "features": features}
+
+
+@dataclass(frozen=True)
+class CapturedImage:
+    url: str
+    alt: str
+    thumbnail: bytes
+
+
+def capture_images(items: object) -> list[CapturedImage]:
+    if not isinstance(items, list):
+        return []
+    from PIL import Image
+
+    images = []
+    for item in items[:24]:
+        if not isinstance(item, dict):
+            continue
+        url, alt, encoded = item.get("url"), item.get("alt"), item.get("jpeg")
+        if not all(isinstance(field, str) for field in (url, alt, encoded)) or len(encoded) > 24_000:
+            continue
+        reference = capture_history(url, alt)
+        if reference is None:
+            continue
+        try:
+            thumbnail = base64.b64decode(encoded, validate=True)
+            with Image.open(BytesIO(thumbnail), formats=["JPEG"]) as image:
+                if not (32 <= image.width <= 256 and 32 <= image.height <= 256):
+                    continue
+                image.load()
+        except (binascii.Error, OSError, ValueError, Image.DecompressionBombError):
+            continue
+        images.append(CapturedImage(reference.url, alt.strip(), thumbnail))
+    return images

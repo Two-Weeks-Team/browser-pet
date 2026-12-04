@@ -56,7 +56,8 @@
         "lib/typing.js",
         "lib/cat_state.js",
         "lib/bubble_gate.js",
-        "lib/reading.js"
+        "lib/reading.js",
+        "lib/visible_images.js"
       ],
       "matches": [
         "http://*/*",

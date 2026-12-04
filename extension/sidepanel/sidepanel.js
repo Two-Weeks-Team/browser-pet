@@ -181,7 +181,9 @@ async function deleteMemory(result, item, button) {
       type: "delete_memory", page_id: result.id, url: result.url,
     });
     if (reply?.type === "memory_deleted") {
-      item.remove();
+      for (const candidate of $("memory-results").children) {
+        if (candidate.dataset.pageId === item.dataset.pageId) candidate.hidden = true;
+      }
       status.textContent = "기억을 삭제했어요.";
     } else {
       status.textContent = memoryErrors[reply?.code] || "기억을 삭제하지 못했어요.";
@@ -218,11 +220,21 @@ $("memory-search").addEventListener("submit", async (event) => {
       const { links: [link] } = bubbleModel({ links: [result] });
       if (!link) continue;
       const item = document.createElement("li");
+      item.dataset.pageId = String(result.id);
       const anchor = document.createElement("a");
       anchor.href = link.url;
       anchor.target = "_blank";
       anchor.rel = "noopener noreferrer";
       anchor.textContent = link.title;
+      if (typeof result.jpeg === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(result.jpeg)) {
+        const thumbnail = document.createElement("img");
+        thumbnail.width = 96;
+        thumbnail.height = 72;
+        thumbnail.style.objectFit = "contain";
+        thumbnail.alt = typeof result.alt === "string" && result.alt ? result.alt : "기억 이미지";
+        thumbnail.src = `data:image/jpeg;base64,${result.jpeg}`;
+        anchor.prepend(thumbnail, " ");
+      }
       const remove = document.createElement("button");
       remove.type = "button";
       remove.textContent = "기억 삭제";

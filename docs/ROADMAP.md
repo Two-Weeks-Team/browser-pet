@@ -4,7 +4,7 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 
 | Stage | Version | Status |
 |---|---|---|
-| M0 Measurements | none | Text and index baselines complete. Image target pending. |
+| M0 Measurements | none | Text, index and image baselines complete. |
 | M1 Soul | 0.1.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0). Isolated and usual Chrome checks passed. |
 | M2a Memory: capture and search | 0.2.0 | In development |
 | M2b Memory: wiki, feed record, dashboard | 0.3.0 | Planned |
@@ -58,7 +58,7 @@ Throwaway tests on an Apple M1 Max with 64 GB, macOS 27.2, using 120 hand-writte
 | SQLite FTS5 on the same queries (trigram, or unicode61 + prefix) | 10 of 10 |
 | Mixing BM25 into vector search (RRF) | recall@1 dropped from 0.900 to 0.450, so the two searches stay separate |
 
-Image embedding measurements (speed, memory, text-to-image retrieval, mixed index, thumbnail size) are in progress and set the M2a image threshold.
+The image pilot used a 70-token image budget, 256-pixel JPEG thumbnails and 256-dimensional vectors. All 6 distinct image-description queries found their class in the top five among 26 public fixture photos. Encoding the 26 thumbnails took 2.69 seconds after model load. Thumbnails ranged from 4,550 to 16,395 bytes. The process peaked at 1.57 GB RSS. The M2a image acceptance target is 17 of 20 distinct queries (recall@5 ≥ 0.85), using the other query classes and different photos.
 
 **Verification.** Keep the corpus and queries, expected matches, tool and model versions, dimensionality, cache settings, and raw timing and memory output with each run. Reproduce the text and index baselines on the same inputs. Record the image measurements and the resulting search target before checking M2a criterion 12.
 
@@ -110,7 +110,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 9. Typing into a test form with 10 fields stores zero input values.
 10. Per-region on-screen time on a test page is within ±20% of a manual measurement.
 11. Twenty test images shown on screen are stored as thumbnails and embeddings; zero icon- or ad-sized images are stored.
-12. Twenty image-description queries reach recall@5 at or above a threshold set from the image measurements.
+12. At least 17 of 20 image-description queries find the registered image class in the top five (recall@5 ≥ 0.85).
 13. With the app stopped and its key unavailable, the database and its auxiliary files expose no readable page content, embeddings or thumbnails. The app shows the storage error and finds the same records when the key is restored.
 
 **Verification**

@@ -44,6 +44,9 @@ class MeaningIndex:
     def _query(self, text: str) -> list[float]:
         return self._encoder().query(text)
 
+    def _image(self, thumbnail: bytes) -> list[float]:
+        return self._encoder().image(thumbnail)
+
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
         while True:
@@ -55,12 +58,15 @@ class MeaningIndex:
                 while page := self._store.next_embedding():
                     vector = await loop.run_in_executor(self._executor, self._document, page.title, page.body)
                     self._store.write_embedding(page, vector)
+                while image := self._store.next_image():
+                    vector = await loop.run_in_executor(self._executor, self._image, image.thumbnail)
+                    self._store.write_image_embedding(image, vector)
                 self._failed = False
             except Exception as error:
                 self._failed = True
                 print(f"core: local indexing unavailable: {type(error).__name__}", file=sys.stderr)
 
-    async def search(self, query: str) -> list[MemoryHit]:
+    async def search(self, query: str, *, images: bool = False) -> list[MemoryHit]:
         loop = asyncio.get_running_loop()
         try:
             vector = await loop.run_in_executor(self._executor, self._query, query)
@@ -68,11 +74,14 @@ class MeaningIndex:
             raise MeaningUnavailable from error
         if self._closed:
             raise MeaningUnavailable
-        if self._store.next_embedding() is not None:
+        pending = self._store.next_image() if images else self._store.next_embedding()
+        if pending is not None:
             self.wake()
             if self._failed:
                 raise MeaningUnavailable
             raise MeaningIndexing
+        if images:
+            return list(self._store.search_images(vector))
         return self._store.search_meaning(vector)
 
     def close(self) -> None:

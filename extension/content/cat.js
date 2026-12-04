@@ -8,11 +8,12 @@
 
   const url = (p) => chrome.runtime.getURL(p);
   const [{ init, reduce, sameView, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold },
-    { PRIVATE_SELECTOR, watchReading }] = await Promise.all([
+    { PRIVATE_SELECTOR, watchReading }, { watchVisibleImages }] = await Promise.all([
     import(url("lib/cat_state.js")),
     import(url("lib/bubble.js")),
     import(url("lib/bubble_gate.js")),
     import(url("lib/reading.js")),
+    import(url("lib/visible_images.js")),
   ]);
 
   const origin = location.origin;
@@ -190,6 +191,7 @@
     send({ type: "tab", url: location.href, visible });
   }
   const reading = watchReading(() => !gate.removed && host.isConnected);
+  const images = watchVisibleImages(() => !gate.removed && host.isConnected);
 
   document.addEventListener("visibilitychange", () => {
     reportTab();
@@ -200,6 +202,7 @@
   setInterval(() => {
     if (location.href !== lastUrl) {
       reading.refresh();
+      images.refresh();
       reportTab(); // pushState navigation in single-page apps
     }
   }, 1000);
@@ -220,7 +223,13 @@
       parts.push(part);
       size += part.length + 1;
     }
-    return { url: location.href, title: document.title.slice(0, 300), body: parts.join("\n"), reading: reading.snapshot() };
+    return {
+      url: location.href,
+      title: document.title.slice(0, 300),
+      body: parts.join("\n"),
+      reading: reading.snapshot(),
+      images: images.snapshot(),
+    };
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
@@ -293,6 +302,7 @@
     gate.remove();
     host.remove();
     reading.visibilityChanged();
+    images.visibilityChanged();
     reportTab(); // reports visible: false from now on
   }
 
@@ -302,6 +312,7 @@
     if (state.name === "bubble") gate.restore(state.utteranceId, state.ids);
     else gate.restore();
     reading.visibilityChanged();
+    images.visibilityChanged();
     reportTab();
   }
 

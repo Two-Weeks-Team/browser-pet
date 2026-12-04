@@ -21,7 +21,7 @@ from sqlcipher3 import dbapi2
 
 from . import __version__
 from .arbiter import Candidate, Decision, Outcome, decide
-from .capture import capture_history, capture_page, capture_reading
+from .capture import capture_history, capture_images, capture_page, capture_reading
 from .meaning import MeaningIndex, MeaningIndexing, MeaningUnavailable
 from .memory import MemoryStore
 from .paths import db_path, device_id, last_good_soul_path, lock_path, memory_db_path, socket_path, soul_path
@@ -412,7 +412,7 @@ class Core:
                 reading = capture_reading(msg.get("reading"))
                 identifier = memory.save_page(
                     page.url, page.title, page.body, conn.profile_id,
-                    reading=reading, recorded_at=self.clock(),
+                    reading=reading, recorded_at=self.clock(), images=capture_images(msg.get("images")),
                 )
                 if self.meaning is not None:
                     self.meaning.wake()
@@ -447,8 +447,8 @@ class Core:
             mode = msg.get("mode", "keyword")
             if mode == "keyword":
                 hits = memory.search_keywords(query)
-            elif mode == "meaning" and self.meaning is not None:
-                hits = await self.meaning.search(query)
+            elif mode in ("meaning", "image") and self.meaning is not None:
+                hits = await self.meaning.search(query, images=mode == "image")
             else:
                 return error("bad_request")
             return {"type": "memory_results", "req_id": request, "results": [asdict(row) for row in hits]}
