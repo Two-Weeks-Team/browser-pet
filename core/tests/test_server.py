@@ -791,3 +791,66 @@ async def test_get_log_with_a_long_title_returns_every_row(core):
     assert [r["id"] for r in reply["rows"]] == [long["utterance_id"], first["utterance_id"]]
     assert "truncated" not in reply
     await a.close()
+
+
+MEMORY_KEY = b"m" * 32
+
+
+async def test_extension_saves_a_page_and_finds_it_after_core_restart(tmp_home):
+    url = "https://fixture.test/reading/lease/"
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({
+                "type": "save_page", "req_id": "save", "url": url,
+                "title": "한국어 임대차 합성 문서", "body": "계약 갱신을 확인하는 샘플입니다.",
+            })
+            reply = await client.recv_type("memory_saved")
+            assert reply["req_id"] == "save"
+            page_id = reply["page_id"]
+        finally:
+            await client.close()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "search-profile")
+        try:
+            await client.send({"type": "search_memory", "req_id": "find", "query": "계약 갱신"})
+            reply = await client.recv_type("memory_results")
+            assert reply == {
+                "type": "memory_results", "req_id": "find",
+                "results": [{"id": page_id, "title": "한국어 임대차 합성 문서", "url": url}],
+            }
+        finally:
+            await client.close()
+
+
+@pytest.mark.parametrize(("url", "body"), [
+    ("http://127.0.0.1:8765/private", "private address"),
+    ("https://www.youtube.com/results?search_query=hiddenfixture", "search term"),
+    ("https://example.test/page", "-----BEGIN PRIVATE KEY----- fixture"),
+])
+async def test_extension_capture_exclusions_never_echo_candidate(tmp_home, url, body):
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({
+                "type": "save_page", "req_id": "excluded", "url": url,
+                "title": "QUARANTINEFIXTURE", "body": body,
+            })
+            reply = await client.recv_type("memory_error")
+            assert reply == {"type": "memory_error", "req_id": "excluded", "code": "capture_excluded"}
+            await client.send({"type": "search_memory", "req_id": "find", "query": "QUARANTINEFIXTURE"})
+            assert (await client.recv_type("memory_results"))["results"] == []
+        finally:
+            await client.close()
+
+
+async def test_memory_requests_without_a_key_report_unavailable(core):
+    client = await ext(core, "capture-profile")
+    try:
+        await client.send({"type": "search_memory", "req_id": "locked", "query": "example"})
+        assert await client.recv_type("memory_error") == {
+            "type": "memory_error", "req_id": "locked", "code": "memory_unavailable",
+        }
+    finally:
+        await client.close()

@@ -42,6 +42,10 @@ def db_path(h: Path) -> Path:
     return Path(h) / "memex-in-browser.sqlite3"
 
 
+def memory_db_path(h: Path) -> Path:
+    return Path(h) / "memory.sqlite3"
+
+
 def soul_path(h: Path) -> Path:
     return Path(h) / "soul.md"
 

@@ -12,14 +12,18 @@ import json
 import os
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlcipher3 import dbapi2
+
 from . import __version__
 from .arbiter import Candidate, Decision, Outcome, decide
-from .paths import db_path, device_id, last_good_soul_path, lock_path, socket_path, soul_path
+from .capture import capture_page
+from .memory import MemoryStore
+from .paths import db_path, device_id, last_good_soul_path, lock_path, memory_db_path, socket_path, soul_path
 from .protocol import MAX_FROM_EXTENSION, MAX_TO_EXTENSION, PROTOCOL, FrameTooLarge, encode, read_frame
 from .rules import Link, normalize_url
 from .soul import Soul, SoulError, ensure_soul, load_soul
@@ -138,13 +142,19 @@ def _row_json(r: LogRow) -> dict:
 
 class Core:
     def __init__(self, h: Path, *, defer_max_s: float, clock: Callable[[], datetime],
-                 typing_grace_s: float = TYPING_GRACE_S) -> None:
+                 typing_grace_s: float = TYPING_GRACE_S, memory_key: bytes | None = None) -> None:
         self.h = h
         self.clock = clock
         self.defer_max = timedelta(seconds=defer_max_s)
         self.typing_grace = timedelta(seconds=typing_grace_s)
         self.device_id = device_id(h)
         self.store = Store(db_path(h))
+        self.memory: MemoryStore | None = None
+        if memory_key is not None:
+            try:
+                self.memory = MemoryStore(memory_db_path(h), memory_key)
+            except (OSError, RuntimeError, ValueError, dbapi2.DatabaseError) as error:
+                print(f"core: memory store unavailable: {type(error).__name__}", file=sys.stderr)
         self.conns: set[Conn] = set()  # extension connections that said hello
         self.open_conns: set[Conn] = set()  # every open connection, closed on shutdown
         self.deferred: dict[str, list[Deferred]] = {}
@@ -375,6 +385,38 @@ class Core:
         await conn.send({"type": "cat_state", "tab_id": None, "state": "idle"})
         return True
 
+    def _memory_reply(self, conn: Conn, kind: str, msg: dict) -> dict:
+        request = msg.get("req_id")
+        if not isinstance(request, str) or not 0 < len(request) <= 64:
+            return {"type": "memory_error", "code": "bad_request"}
+
+        def error(code: str) -> dict:
+            return {"type": "memory_error", "req_id": request, "code": code}
+
+        memory = self.memory
+        if memory is None:
+            return error("memory_unavailable")
+        try:
+            if kind == "save_page":
+                url, title, body = (msg.get(field) for field in ("url", "title", "body"))
+                if not all(isinstance(value, str) for value in (url, title, body)):
+                    return error("bad_capture")
+                page = capture_page(url, title, body)
+                if page is None:
+                    return error("capture_excluded")
+                identifier = memory.save_page(page.url, page.title, page.body, conn.profile_id)
+                return {"type": "memory_saved", "req_id": request, "page_id": identifier}
+
+            query = msg.get("query")
+            if not isinstance(query, str) or not 0 < len(query.strip()) <= 500:
+                return error("bad_query")
+            return {
+                "type": "memory_results", "req_id": request,
+                "results": [asdict(row) for row in memory.search_keywords(query)],
+            }
+        except dbapi2.DatabaseError:
+            return error("memory_unavailable")
+
     async def _dispatch(self, conn: Conn, kind: Any, msg: dict) -> None:
         if conn.client == "cli":
             if kind == "status":
@@ -392,7 +434,9 @@ class Core:
                 await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
             return
         # extension
-        if kind == "tab":
+        if kind in ("save_page", "search_memory"):
+            await conn.send(self._memory_reply(conn, kind, msg))
+        elif kind == "tab":
             tab_id = msg.get("tab_id")
             url = str(msg.get("url") or "")
             key = normalize_url(url)
@@ -463,6 +507,8 @@ class Core:
             await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
 
     def close(self) -> None:
+        if self.memory is not None:
+            self.memory.close()
         self.store.close()
 
 
@@ -484,6 +530,7 @@ async def serve(
     typing_grace_s: float = TYPING_GRACE_S,
     ready: asyncio.Event | None = None,
     clock: Callable[[], datetime] = utc_now,
+    memory_key: bytes | None = None,
 ) -> None:
     h = Path(h)
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -495,7 +542,8 @@ async def serve(
     try:
         with contextlib.suppress(FileNotFoundError):
             sock.unlink()  # stale socket from a core that died; we hold the lock, so it is not live
-        core = Core(h, defer_max_s=defer_max_s, clock=clock, typing_grace_s=typing_grace_s)
+        core = Core(h, defer_max_s=defer_max_s, clock=clock, typing_grace_s=typing_grace_s,
+                    memory_key=memory_key)
         old_umask = os.umask(0o177)
         try:
             server = await asyncio.start_unix_server(core.handle, path=str(sock))
