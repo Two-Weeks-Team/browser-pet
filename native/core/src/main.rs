@@ -447,7 +447,7 @@ fn reading_dashboard(core: &Mutex<Core>, message: &Value) -> Value {
         else {
             return error;
         };
-        (reader, state.wiki_model.is_some())
+        (reader, state.wiki_model.is_some() && state.index.is_some())
     };
     let snapshot = reader.connection();
     let (Ok(mut reading), Ok(youtube), Ok(sentences)) = (
@@ -503,7 +503,7 @@ fn build_wiki(core: &Mutex<Core>, profile: &str, message: &Value) -> Value {
     }) else {
         return error("bad_request");
     };
-    let (reader, model) = {
+    let (reader, model, index) = {
         let Ok(state) = core.lock() else {
             return error("memory_unavailable");
         };
@@ -517,7 +517,10 @@ fn build_wiki(core: &Mutex<Core>, profile: &str, message: &Value) -> Value {
         let Some(model) = state.wiki_model.clone() else {
             return error("wiki_unavailable");
         };
-        (reader, model)
+        let Some(index) = state.index.clone() else {
+            return error("wiki_unavailable");
+        };
+        (reader, model, index)
     };
     let Ok(mut model) = model.try_lock() else {
         return error("wiki_busy");
@@ -530,14 +533,23 @@ fn build_wiki(core: &Mutex<Core>, profile: &str, message: &Value) -> Value {
     };
     drop(reader);
     let selection = (|| -> io::Result<Option<String>> {
-        let mut general = std::collections::BTreeSet::new();
+        let mut general = std::collections::BTreeMap::new();
         for (id, input) in screening {
-            let answer = model.generate(&input, "screen")?;
+            if index.sensitive_wiki_source(&input.title, &input.body)? {
+                continue;
+            }
+            let answer = model.generate(&input.prompt, "screen")?;
             if matches!(answer.trim().to_ascii_lowercase().as_str(), "no" | "no.") {
-                general.insert(id);
+                general.insert(id, input.title);
             }
         }
-        candidates.retain(|item| general.contains(&item.page_id));
+        for item in std::mem::take(&mut candidates) {
+            if let Some(title) = general.get(&item.page_id)
+                && !index.sensitive_wiki_source(title, &item.text)?
+            {
+                candidates.push(item);
+            }
+        }
         if candidates.is_empty() {
             return Ok(None);
         }

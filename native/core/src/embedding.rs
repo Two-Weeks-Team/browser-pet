@@ -1,4 +1,5 @@
 use crate::store::{DIMENSIONS, MemoryStore, Pending};
+use crate::wiki::ScreeningSubjects;
 use crate::wire::{read_frame, send_frame};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -175,11 +176,13 @@ impl Model {
         self.embed(json!({"text": format!("task: search result | query: {text}")}))
     }
 
+    fn text_document(&mut self, title: &str, body: &str) -> io::Result<[f32; DIMENSIONS]> {
+        self.embed(json!({"text": format!("title: {title} | text: {body}")}))
+    }
+
     fn document(&mut self, work: &Pending) -> io::Result<[f32; DIMENSIONS]> {
         match work {
-            Pending::Text { title, body, .. } => {
-                self.embed(json!({"text": format!("title: {title} | text: {body}")}))
-            }
+            Pending::Text { title, body, .. } => self.text_document(title, body),
             Pending::Image { encoded, .. } => self.embed(json!({"jpeg": encoded})),
         }
     }
@@ -190,6 +193,7 @@ impl Model {
 pub struct Index {
     model: Mutex<Model>,
     pending: Condvar,
+    screening: Mutex<Option<ScreeningSubjects>>,
 }
 
 impl Index {
@@ -197,7 +201,29 @@ impl Index {
         Self {
             model: Mutex::new(model),
             pending: Condvar::new(),
+            screening: Mutex::new(None),
         }
+    }
+
+    pub fn sensitive_wiki_source(&self, title: &str, body: &str) -> io::Result<bool> {
+        let mut subjects = self
+            .screening
+            .lock()
+            .map_err(|_| io::Error::other("classifier lock poisoned"))?;
+        let mut model = self
+            .model
+            .lock()
+            .map_err(|_| io::Error::other("model lock poisoned"))?;
+        if subjects.is_none() {
+            *subjects = Some(ScreeningSubjects::embed(|title, body| {
+                model.text_document(title, body)
+            })?);
+        }
+        let sample = model.text_document(title, body)?;
+        Ok(subjects
+            .as_ref()
+            .expect("screening subjects are initialized")
+            .sensitive(&sample))
     }
 
     pub fn wake(&self) {
