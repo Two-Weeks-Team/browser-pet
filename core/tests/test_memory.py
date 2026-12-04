@@ -114,3 +114,27 @@ def test_encrypted_v1_store_migrates_and_retains_an_encrypted_backup(tmp_path):
         assert old.execute("PRAGMA user_version").fetchone() == (1,)
         assert old.execute("SELECT body FROM pages").fetchone() == (TOKEN,)
     old.close()
+
+
+def test_related_pages_use_only_other_recent_saved_readings(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    store = MemoryStore(tmp_path / "memory.sqlite3", KEY)
+    vector = [1.0] + [0.0] * 255
+    current = store.save_page(URL, "기준", TOKEN, "fixture")
+    recent_url = URL + "-recent"
+    recent = store.save_page(recent_url, "관련", TOKEN, "fixture", reading={"dwell_ms": 20_000}, recorded_at=now)
+    store.save_page(URL + "-old", "오래된 기록", TOKEN, "fixture",
+                    reading={"dwell_ms": 20_000}, recorded_at=now - timedelta(days=31))
+    for _ in range(3):
+        pending = store.next_embedding()
+        assert pending is not None
+        store.write_embedding(pending, vector)
+
+    identifier, hits = store.related_pages(URL, now - timedelta(days=30))
+    assert identifier == current
+    assert [hit.id for hit in hits] == [recent]
+    store.delete_page(recent, url=recent_url)
+    assert store.related_pages(URL, now - timedelta(days=30)) is None
+    store.close()

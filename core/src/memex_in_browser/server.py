@@ -10,6 +10,7 @@ import contextlib
 import fcntl
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -149,13 +150,20 @@ class Core:
         self.defer_max = timedelta(seconds=defer_max_s)
         self.typing_grace = timedelta(seconds=typing_grace_s)
         self.device_id = device_id(h)
-        self.store = Store(db_path(h))
+        memory_path = memory_db_path(h)
+        legacy = db_path(h)
         self.memory: MemoryStore | None = None
         if memory_key is not None:
             try:
-                self.memory = MemoryStore(memory_db_path(h), memory_key)
-            except (OSError, RuntimeError, ValueError, dbapi2.DatabaseError) as error:
+                self.memory = MemoryStore(memory_path, memory_key)
+                self.store = self.memory.speech_store(legacy)
+            except (OSError, RuntimeError, ValueError, dbapi2.DatabaseError, sqlite3.DatabaseError) as error:
+                if self.memory is not None:
+                    self.memory.close()
+                    self.memory = None
                 print(f"core: memory store unavailable: {type(error).__name__}", file=sys.stderr)
+        if self.memory is None:
+            self.store = Store() if memory_path.exists() else Store(legacy)
         model = Path(os.environ.get("MIB_EMBEDDING_MODEL_PATH") or h / "models" / "embeddinggemma-2-8bit")
         self.meaning = MeaningIndex(self.memory, model) if self.memory is not None else None
         self.conns: set[Conn] = set()  # extension connections that said hello
@@ -254,9 +262,17 @@ class Core:
         return self.store.log_decision(
             now=self.clock(), device_id=self.device_id, profile_id=c.profile_id, page_url=c.page_url, rule=c.rule,
             evidence_ids=c.evidence_ids, outcome=d.outcome.value, reason=d.reason, text=d.text, links=d.links,
+            memory_page_ids=c.memory_page_ids,
+        )
+
+    def _has_memory_sources(self, candidate: Candidate) -> bool:
+        return not candidate.memory_page_ids or (
+            self.memory is not None and self.memory.contains_pages(candidate.memory_page_ids)
         )
 
     async def process(self, c: Candidate, *, deadline: datetime | None = None) -> tuple[Decision, int | None]:
+        if not self._has_memory_sources(c):
+            return Decision(Outcome.DROP, "no_evidence"), None
         now = self.clock()
         if deadline is not None and deadline <= now:
             # A retry after the deadline (a tab closed before the next tick expired it) is stale.
@@ -307,6 +323,8 @@ class Core:
         for profile_id in list(self.deferred):
             keep = []
             for item in self.deferred[profile_id]:
+                if not self._has_memory_sources(item.candidate):
+                    continue
                 if item.deadline <= now:
                     self._log(item.candidate, Decision(Outcome.DROP, "stale"))
                 else:
@@ -459,6 +477,29 @@ class Core:
         except dbapi2.DatabaseError:
             return error("memory_unavailable")
 
+    async def _mention_reading(self, conn: Conn, tab: Tab) -> None:
+        memory = self.memory
+        if memory is None or capture_history(tab.url, "") is None:
+            return
+        previous = memory.previous_reading(tab.key)
+        if previous is not None:
+            await self.process(Candidate(
+                "revisit", conn.profile_id, tab.url, (f"visit:{previous.visit_id}",),
+                {
+                    "last_visit_at": previous.recorded_at, "profile_name": previous.profile_name,
+                    "dwell_seconds": previous.dwell_ms / 1000, "title": previous.title,
+                },
+                (previous.page_id,),
+            ))
+            return
+        related = memory.related_pages(tab.key, self.clock() - timedelta(days=30))
+        if related is not None:
+            current_id, hits = related
+            await self.process(Candidate(
+                "related_pages", conn.profile_id, tab.url, tuple(f"page:{hit.id}" for hit in hits),
+                {"pages": [asdict(hit) for hit in hits]}, (current_id, *(hit.id for hit in hits)),
+            ))
+
     async def _dispatch(self, conn: Conn, kind: Any, msg: dict) -> None:
         if conn.client == "cli":
             if kind == "status":
@@ -487,7 +528,10 @@ class Core:
             last_input = old.last_input if old is not None and old.key in (key, "") else None
             if msg.get("typing") is True:  # older extensions report a flag; treat it as one input now
                 last_input = self.clock()
-            conn.tabs[tab_id] = Tab(url, key, bool(msg.get("visible", True)), last_input)
+            tab = Tab(url, key, bool(msg.get("visible", True)), last_input)
+            conn.tabs[tab_id] = tab
+            if tab.visible and (old is None or old.key != key or not old.visible):
+                await self._mention_reading(conn, tab)
         elif kind == "input":
             tab_id = msg.get("tab_id")
             tab = conn.tabs.get(tab_id)
@@ -553,7 +597,8 @@ class Core:
             self.meaning.close()
         if self.memory is not None:
             self.memory.close()
-        self.store.close()
+        else:
+            self.store.close()
 
 
 async def _every(interval: float, fn) -> None:

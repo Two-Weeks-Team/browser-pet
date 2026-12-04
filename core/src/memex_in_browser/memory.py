@@ -18,8 +18,10 @@ from sqlcipher3 import dbapi2
 
 from .capture import CapturedImage, CapturedPage
 from .embeddings import DIMENSIONS
+from .rules import normalize_url
+from .store import SPEECH_SCHEMA, Store
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _VECTOR = struct.Struct(f"<{DIMENSIONS}f")
 _SEARCH_BATCH = 4096
 _MEANING_LIMIT = 5
@@ -34,6 +36,21 @@ WHEN old.title IS NOT new.title OR old.body IS NOT new.body BEGIN
     INSERT INTO pages_fts (pages_fts, rowid, title, body)
     VALUES ('delete', old.id, old.title, old.body);
     INSERT INTO pages_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+"""
+
+_V5_SCHEMA = SPEECH_SCHEMA + """
+ALTER TABLE pages ADD COLUMN page_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX pages_page_key ON pages(page_key);
+CREATE TABLE legacy_import (complete INTEGER PRIMARY KEY CHECK (complete = 1));
+CREATE TABLE utterance_memory (
+    utterance_id INTEGER NOT NULL REFERENCES utterance_log(id) ON DELETE CASCADE,
+    page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    PRIMARY KEY(utterance_id, page_id)
+);
+CREATE INDEX utterance_memory_page ON utterance_memory(page_id);
+CREATE TRIGGER delete_memory_utterances BEFORE DELETE ON pages BEGIN
+    DELETE FROM utterance_log WHERE id IN (SELECT utterance_id FROM utterance_memory WHERE page_id=old.id);
 END;
 """
 
@@ -118,6 +135,16 @@ class ImageHit(MemoryHit):
     jpeg: str
 
 
+@dataclass(frozen=True)
+class PreviousReading:
+    page_id: int
+    visit_id: int
+    title: str
+    profile_name: str
+    recorded_at: str
+    dwell_ms: int
+
+
 class MemoryStore:
     def __init__(self, path: Path, key: bytes) -> None:
         if len(key) != 32:
@@ -139,16 +166,25 @@ class MemoryStore:
                 self._backup_before_migration(path, version)
             if version < SCHEMA_VERSION:
                 changes = "".join(
-                    schema for step, schema in enumerate((_SCHEMA, _V2_SCHEMA, _V3_SCHEMA, _V4_SCHEMA), 1)
+                    schema for step, schema in enumerate((_SCHEMA, _V2_SCHEMA, _V3_SCHEMA, _V4_SCHEMA, _V5_SCHEMA), 1)
                     if version < step
                 )
-                self._db.executescript(
-                    "BEGIN IMMEDIATE;" + changes
-                    + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                self._db.executescript("BEGIN IMMEDIATE;" + changes)
+                rows = self._db.execute("SELECT id, url FROM pages WHERE page_key=''").fetchall()
+                self._db.executemany(
+                    "UPDATE pages SET page_key=? WHERE id=?",
+                    [(normalize_url(url), identifier) for identifier, url in rows],
                 )
+                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                self._db.commit()
         except BaseException:
             self._db.close()
             raise
+
+    def speech_store(self, legacy: Path) -> Store:
+        store = Store(connection=self._db)
+        store.import_legacy(legacy)
+        return store
 
     def _backup_before_migration(self, path: Path, version: int) -> None:
         # The core owns the data-folder lock. Fold the encrypted WAL into the
@@ -175,12 +211,12 @@ class MemoryStore:
     ) -> int:
         with self._db:
             (page_id,) = self._db.execute(
-                "INSERT INTO pages (url, title, body) VALUES (?, ?, ?) "
+                "INSERT INTO pages (url, title, body, page_key) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT (url) DO UPDATE SET title=excluded.title, body=excluded.body, "
                 "embedding=CASE WHEN pages.title=excluded.title AND pages.body=excluded.body "
                 "THEN pages.embedding END "
                 "RETURNING id",
-                (url, title, body),
+                (url, title, body, normalize_url(url)),
             ).fetchone()
             self._record_profile(page_id, profile_id)
             if reading is not None and recorded_at is not None:
@@ -209,9 +245,9 @@ class MemoryStore:
         with self._db:
             for page in pages:
                 row = self._db.execute(
-                    "INSERT INTO pages (url, title, body) VALUES (?, ?, '') "
+                    "INSERT INTO pages (url, title, body, page_key) VALUES (?, ?, '', ?) "
                     "ON CONFLICT (url) DO NOTHING RETURNING id",
-                    (page.url, page.title),
+                    (page.url, page.title, normalize_url(page.url)),
                 ).fetchone()
                 if row is None:
                     row = self._db.execute("SELECT id FROM pages WHERE url=?", (page.url,)).fetchone()
@@ -266,7 +302,7 @@ class MemoryStore:
                 (_VECTOR.pack(*vector), image.id, image.thumbnail),
             )
 
-    def _best_ids(self, cursor, vector: list[float]) -> list[int]:
+    def _best_ids(self, cursor, vector: list[float], *, minimum: float = -1.001) -> list[int]:
         # Keep one decrypted batch in memory. Unit-length vectors rank by dot product.
         query = np.asarray(vector, dtype=np.float32)
         best: list[tuple[float, int]] = []
@@ -276,17 +312,54 @@ class MemoryStore:
             scores = batch @ query
             order = np.lexsort((identifiers, -scores))[:_MEANING_LIMIT]
             best = sorted(
-                best + [(-float(scores[i]), int(identifiers[i])) for i in order]
+                best + [(-float(scores[i]), int(identifiers[i])) for i in order if scores[i] >= minimum]
             )[:_MEANING_LIMIT]
 
         return [identifier for _, identifier in best]
 
     def search_meaning(self, vector: list[float]) -> list[MemoryHit]:
         rows = self._db.execute("SELECT id, embedding FROM pages WHERE embedding IS NOT NULL")
+        return self._page_hits(self._best_ids(rows, vector))
+
+    def _page_hits(self, identifiers: list[int]) -> list[MemoryHit]:
         return [
             MemoryHit(*self._db.execute("SELECT id, url, title FROM pages WHERE id=?", (identifier,)).fetchone())
-            for identifier in self._best_ids(rows, vector)
+            for identifier in identifiers
         ]
+
+    def previous_reading(self, key: str) -> PreviousReading | None:
+        row = self._db.execute(
+            "SELECT pages.id, page_visits.id, pages.title, COALESCE(profiles.name, page_visits.profile_id), "
+            "recorded_at, json_extract(reading, '$.dwell_ms') "
+            "FROM pages JOIN page_visits ON page_visits.page_id=pages.id "
+            "LEFT JOIN profiles ON profiles.profile_id=page_visits.profile_id "
+            "WHERE pages.page_key=? AND json_extract(reading, '$.dwell_ms') >= 30000 "
+            "ORDER BY recorded_at DESC, page_visits.id DESC LIMIT 1",
+            (key,),
+        ).fetchone()
+        return None if row is None else PreviousReading(*row)
+
+    def related_pages(self, key: str, since: datetime) -> tuple[int, list[MemoryHit]] | None:
+        source = self._db.execute(
+            "SELECT id, embedding FROM pages WHERE page_key=? AND embedding IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (key,),
+        ).fetchone()
+        if source is None:
+            return None
+        identifier, encoded = source
+        recent = self._db.execute(
+            "SELECT id, embedding FROM pages WHERE page_key<>? AND embedding IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM page_visits WHERE page_id=pages.id AND recorded_at>=?)",
+            (key, since.isoformat()),
+        )
+        hits = self._page_hits(self._best_ids(recent, list(_VECTOR.unpack(encoded)), minimum=0.65))
+        return (identifier, hits) if hits else None
+
+    def contains_pages(self, identifiers: tuple[int, ...]) -> bool:
+        return all(
+            self._db.execute("SELECT 1 FROM pages WHERE id=?", (identifier,)).fetchone() is not None
+            for identifier in identifiers
+        )
 
     def search_images(self, vector: list[float]) -> list[ImageHit]:
         rows = self._db.execute("SELECT id, embedding FROM page_images WHERE embedding IS NOT NULL")

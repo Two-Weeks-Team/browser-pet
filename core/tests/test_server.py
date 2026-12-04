@@ -828,6 +828,16 @@ async def test_extension_saves_a_page_and_finds_it_after_core_restart(tmp_home):
     ("http://127.0.0.1:8765/private", "private address"),
     ("https://www.youtube.com/results?search_query=hiddenfixture", "search term"),
     ("https://example.test/page", "-----BEGIN PRIVATE KEY----- fixture"),
+    ("https://example.test/page", "AKIA" + "A" * 16),
+    ("https://example.test/page", "ghp_" + "a" * 30),
+    ("https://example.test/page", "sk-proj-" + "b" * 30),
+    ("https://example.test/page", "eyJabcdefghi.eyJ" + "X" * 12 + "." + "Y" * 20),
+    *[(f"https://{host}/reading", "private domain") for host in (
+        "bankofamerica.com", "chase.com", "wellsfargo.com", "citi.com", "kbfg.com",
+        "kbstar.com", "shinhan.com", "wooribank.com", "hanabank.com", "kakaobank.com",
+        "tossbank.com", "nhbank.com", "paypal.com", "fidelity.com", "schwab.com",
+        "vanguard.com", "mayoclinic.org", "mychart.com", "nhs.uk", "hira.or.kr",
+    )],
 ])
 async def test_extension_capture_exclusions_never_echo_candidate(tmp_home, url, body):
     async with started(tmp_home, memory_key=MEMORY_KEY) as home:
@@ -924,5 +934,67 @@ async def test_history_import_excludes_search_and_preserves_saved_body(tmp_home)
                 await client.send({"type": "search_memory", "req_id": "find", "query": query})
                 answer = await client.recv_type("memory_results")
                 assert [row["url"] for row in answer["results"]] == expected
+        finally:
+            await client.close()
+
+
+async def test_legacy_speech_log_moves_forward_without_modifying_the_original(tmp_home):
+    async with started(tmp_home) as home:
+        client = await ext(home, "legacy-profile")
+        try:
+            await cli(home, {"type": "inject", "candidate": revisit(profile="legacy-profile")}, "decision")
+            await client.send({"type": "get_log", "req_id": "before"})
+            previous = (await client.recv_type("log"))["rows"]
+        finally:
+            await client.close()
+    legacy = db_path(tmp_home)
+    original_bytes = legacy.read_bytes()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "legacy-profile")
+        try:
+            await client.send({"type": "get_log", "req_id": "after"})
+            assert (await client.recv_type("log"))["rows"] == previous
+            await cli(home, {
+                "type": "inject",
+                "candidate": revisit(page="https://encrypted-only.test/p", ev="new-1", profile="legacy-profile"),
+            }, "decision")
+        finally:
+            await client.close()
+
+    assert legacy.read_bytes() == original_bytes
+    with sqlite3.connect(legacy) as db:
+        assert db.execute("SELECT count(*) FROM utterance_log").fetchone() == (1,)
+    assert b"encrypted-only.test" not in (tmp_home / "memory.sqlite3").read_bytes()
+
+
+async def test_saved_reading_drives_revisit_and_deleting_source_removes_the_speech(tmp_home):
+    url = "https://fixture.test/reading/saved/"
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        a = await ext(home, "first-profile")
+        b = await ext(home, "other-profile")
+        try:
+            await a.send({
+                "type": "save_page", "req_id": "save", "url": url, "title": "지난 읽기",
+                "body": "보관한 합성 문서의 읽기 이력입니다.", "reading": {"dwell_ms": 120_000},
+            })
+            page = (await a.recv_type("memory_saved"))["page_id"]
+            await b.send({"type": "tab", "tab_id": 10, "url": url + "?utm_source=fixture", "visible": True})
+            speech = await b.recv_type("speak")
+            assert speech["rule"] == "revisit"
+            assert "first-profile" in speech["text"] and "2분" in speech["text"]
+            await b.send({"type": "get_log", "req_id": "before"})
+            assert len((await b.recv_type("log"))["rows"]) == 1
+            await a.send({"type": "delete_memory", "req_id": "delete", "page_id": page, "url": url})
+            await a.recv_type("memory_deleted")
+        finally:
+            await a.close()
+            await b.close()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "other-profile")
+        try:
+            await client.send({"type": "get_log", "req_id": "after"})
+            assert (await client.recv_type("log"))["rows"] == []
         finally:
             await client.close()

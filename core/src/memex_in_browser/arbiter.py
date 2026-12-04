@@ -27,6 +27,7 @@ class Candidate:
     page_url: str
     evidence_ids: tuple[Any, ...]  # as received; only non-empty strings count as evidence
     facts: Mapping[str, Any]
+    memory_page_ids: tuple[int, ...] = ()
 
 
 class Outcome(StrEnum):

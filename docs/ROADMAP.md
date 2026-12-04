@@ -29,15 +29,14 @@ Chrome profile C ─ extension ─┘                         │ Unix socket (m
                                                         ▼
                                           Mac app core (one process)
                                             ├ soul.md
-                                            ├ SQLCipher: captured memory, FTS5, embeddings
-                                            ├ SQLite: app profiles and speech log
+                                            ├ SQLCipher: captured memory, FTS5, embeddings, profiles, speech log
                                             ├ EmbeddingGemma 2 (MLX, text + image encoders)
                                             ├ speech arbiter (the only place that decides to speak)
                                             └ MCP server (harness stage, off by default)
                                           Swift UI: menu bar, settings, soul editor
 ```
 
-- The core opens the stores and scores normalized vectors in memory. One encrypted store keeps captured content and its search data under the same Keychain key. Qdrant Edge provides the M0 comparison baseline.
+- The core opens the encrypted store and scores normalized vectors in memory. Captured content, its search data and evidence-linked speech share the same Keychain key. The first successful migration imports existing M1 profiles and speech rows and leaves the original database available for rollback. Qdrant Edge provides the M0 comparison baseline.
 - The personal memory core opens no TCP port. M5b defines how shared records move between members.
 - The extension draws the cat in a shadow DOM at the bottom right of the page and uses the Chrome side panel for search and the speech log.
 

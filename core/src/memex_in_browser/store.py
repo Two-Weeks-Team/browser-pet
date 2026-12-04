@@ -10,11 +10,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sqlcipher3 import dbapi2
+
 from .rules import Link, evidence_key, normalize_url
 
 SCHEMA_VERSION = 1
 
-_SCHEMA = """
+SPEECH_SCHEMA = """
 CREATE TABLE profiles (
     profile_id TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
@@ -86,20 +88,50 @@ def _ts(t: datetime) -> str:
 
 
 class Store:
-    def __init__(self, path: Path) -> None:
-        path = Path(path)
-        new = not path.exists()
-        self._db = sqlite3.connect(path, isolation_level=None)
+    def __init__(self, path: Path | None = None, *, connection: dbapi2.Connection | None = None) -> None:
+        if connection is not None:
+            self._db = connection
+            return
+        new = path is not None and not path.exists()
+        self._db = sqlite3.connect(":memory:" if path is None else path, isolation_level=None)
         if new:
             os.chmod(path, 0o600)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
-            self._db.executescript("BEGIN;" + _SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;")
+            self._db.executescript("BEGIN;" + SPEECH_SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;")
         elif version != SCHEMA_VERSION:
             self._db.close()
             raise RuntimeError(f"database user_version {version} is newer than this core ({SCHEMA_VERSION})")
+
+    def import_legacy(self, path: Path) -> None:
+        if self._db.execute("SELECT 1 FROM legacy_import").fetchone():
+            return
+        with self._db:
+            if path.exists():
+                old = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+                try:
+                    version = old.execute("PRAGMA user_version").fetchone()[0]
+                    if version != SCHEMA_VERSION:
+                        raise RuntimeError("unsupported legacy speech database")
+                    profiles = old.execute("SELECT profile_id, name, device_id, first_seen, last_seen FROM profiles")
+                    log = old.execute(
+                        "SELECT id, ts, device_id, profile_id, page_key, rule, evidence_ids, evidence_key, "
+                        "outcome, reason, text, links, shown_at FROM utterance_log"
+                    )
+                    self._db.executemany(
+                        "INSERT INTO profiles (profile_id, name, device_id, first_seen, last_seen) VALUES (?,?,?,?,?)",
+                        profiles,
+                    )
+                    self._db.executemany(
+                        "INSERT INTO utterance_log (id, ts, device_id, profile_id, page_key, rule, evidence_ids, evidence_key, "
+                        "outcome, reason, text, links, shown_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        log,
+                    )
+                finally:
+                    old.close()
+            self._db.execute("INSERT INTO legacy_import VALUES (1)")
 
     def close(self) -> None:
         self._db.close()
@@ -107,12 +139,13 @@ class Store:
     # profiles
     def upsert_profile(self, profile_id: str, name: str, device_id: str, now: datetime) -> None:
         t = _ts(now)
-        self._db.execute(
-            "INSERT INTO profiles (profile_id, name, device_id, first_seen, last_seen) VALUES (?,?,?,?,?) "
-            "ON CONFLICT(profile_id) DO UPDATE SET name=excluded.name, device_id=excluded.device_id, "
-            "last_seen=excluded.last_seen",
-            (profile_id, name, device_id, t, t),
-        )
+        with self._db:
+            self._db.execute(
+                "INSERT INTO profiles (profile_id, name, device_id, first_seen, last_seen) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(profile_id) DO UPDATE SET name=excluded.name, device_id=excluded.device_id, "
+                "last_seen=excluded.last_seen",
+                (profile_id, name, device_id, t, t),
+            )
 
     def profiles(self) -> list[ProfileRow]:
         rows = self._db.execute(
@@ -134,35 +167,43 @@ class Store:
         reason: str,
         text: str | None,
         links: Sequence[Link],
+        memory_page_ids: Sequence[int] = (),
     ) -> int:
         ids = list(evidence_ids)  # logged exactly as received, even when they are not valid ids
         if str(outcome) in ("bubble", "dot") and not (ids and all(isinstance(e, str) and e.strip() for e in ids)):
             raise ValueError("a bubble or dot needs at least one evidence id, all non-empty strings")
         key_parts = [e if isinstance(e, str) else json.dumps(e, sort_keys=True) for e in ids]
-        cur = self._db.execute(
-            "INSERT INTO utterance_log (ts, device_id, profile_id, page_key, rule, evidence_ids, evidence_key, "
-            "outcome, reason, text, links) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                _ts(now),
-                device_id,
-                profile_id,
-                normalize_url(page_url),
-                rule,
-                json.dumps(ids, ensure_ascii=False),
-                evidence_key(rule, key_parts),
-                str(outcome),
-                reason,
-                _cut(text, MAX_TEXT_CHARS),
-                json.dumps([{"url": l.url, "title": _cut(l.title, MAX_LINK_TITLE_CHARS)} for l in links],
-                           ensure_ascii=False),
-            ),
-        )
+        with self._db:
+            cur = self._db.execute(
+                "INSERT INTO utterance_log (ts, device_id, profile_id, page_key, rule, evidence_ids, evidence_key, "
+                "outcome, reason, text, links) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    _ts(now),
+                    device_id,
+                    profile_id,
+                    normalize_url(page_url),
+                    rule,
+                    json.dumps(ids, ensure_ascii=False),
+                    evidence_key(rule, key_parts),
+                    str(outcome),
+                    reason,
+                    _cut(text, MAX_TEXT_CHARS),
+                    json.dumps([{"url": l.url, "title": _cut(l.title, MAX_LINK_TITLE_CHARS)} for l in links],
+                               ensure_ascii=False),
+                ),
+            )
+            if memory_page_ids:
+                self._db.executemany(
+                    "INSERT INTO utterance_memory (utterance_id, page_id) VALUES (?, ?)",
+                    [(int(cur.lastrowid), page_id) for page_id in memory_page_ids],
+                )
         return int(cur.lastrowid)
 
     def mark_shown(self, utterance_id: int, now: datetime) -> None:
-        self._db.execute(
-            "UPDATE utterance_log SET shown_at = ? WHERE id = ? AND shown_at IS NULL", (_ts(now), int(utterance_id))
-        )
+        with self._db:
+            self._db.execute(
+                "UPDATE utterance_log SET shown_at = ? WHERE id = ? AND shown_at IS NULL", (_ts(now), int(utterance_id))
+            )
 
     def recent_log(self, profile_id: str | None, limit: int) -> list[LogRow]:
         sql = (
