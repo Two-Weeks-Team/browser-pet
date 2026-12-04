@@ -2,37 +2,45 @@ use chrono::{SecondsFormat, Utc};
 use fs2::FileExt;
 use mib_core::capture::Observation;
 use mib_core::embedding::{Index, Model, SWIFT_MODEL_REVISION};
-use mib_core::store::MemoryStore;
 use mib_core::wire::{PROTOCOL, read_frame, send_frame};
+use mib_core::{feed, speech, store::MemoryStore, topics, wiki};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read};
+use std::net::Shutdown;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 use uuid::Uuid;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BUSY: u8 = 3;
+static NEXT_PEER: AtomicU64 = AtomicU64::new(1);
 
 struct Core {
     memory: Option<MemoryStore>,
     index: Option<Arc<Index>>,
+    wiki_model: Option<Arc<Mutex<Model>>>,
     connections: HashMap<String, (String, usize)>,
     device: String,
+    speech: speech::Speech,
 }
 
 impl Core {
     fn status(&self) -> Value {
         let profiles = self.profiles();
         json!({
-            "type": "status", "profiles": profiles, "soul_name": "보리", "soul_version": "unconfigured",
-            "soul_error": null, "protocol": PROTOCOL, "version": VERSION,
+            "type": "status", "profiles": profiles, "soul_name": self.speech.soul.name,
+            "soul_version": self.speech.soul.version, "soul_error": self.speech.soul.error,
+            "protocol": PROTOCOL, "version": VERSION,
             "memory_available": self.memory.is_some(),
             "embedding_pending": self.memory.as_ref().and_then(|memory| memory.pending_count().ok()),
         })
@@ -91,6 +99,20 @@ impl Core {
             if *count == 0 {
                 self.connections.remove(identifier);
             }
+        }
+    }
+
+    fn speech_candidate(&mut self, candidate: speech::Candidate) -> Option<Value> {
+        let memory = self.memory.as_mut()?;
+        self.speech
+            .submit(memory.writer(), &self.device, candidate)
+            .ok()
+    }
+
+    fn tick(&mut self) {
+        self.speech.refresh_soul();
+        if let Some(memory) = &mut self.memory {
+            self.speech.tick(memory.writer(), &self.device);
         }
     }
 
@@ -179,6 +201,60 @@ impl Core {
     }
 }
 
+#[cfg(feature = "test-inject")]
+fn test_candidate(value: &Value) -> Option<speech::Candidate> {
+    let rule = value["rule"].as_str()?.to_owned();
+    let profile = value["profile_id"].as_str()?.to_owned();
+    let page = value["page_url"].as_str()?.to_owned();
+    let evidence = value["evidence_ids"]
+        .as_array()?
+        .iter()
+        .map(|id| id.as_str().unwrap_or_default().to_owned())
+        .collect();
+    let mut values = BTreeMap::new();
+    let mut links = Vec::new();
+    let facts = &value["facts"];
+    if rule == "revisit"
+        && let (Some(timestamp), Some(name), Some(seconds), Some(title)) = (
+            facts["last_visit_at"].as_str(),
+            facts["profile_name"].as_str(),
+            facts["dwell_seconds"].as_f64(),
+            facts["title"].as_str(),
+        )
+        && let Some((when, minutes)) =
+            speech::date_and_minutes(timestamp, (seconds * 1000.0) as i64)
+    {
+        values.extend([
+            ("when", when),
+            ("profile_name", name.to_owned()),
+            ("minutes", minutes),
+        ]);
+        links.push(speech::Link {
+            url: page.clone(),
+            title: title.to_owned(),
+        });
+    }
+    if rule == "wiki_updated"
+        && let (Some(topic), Some(_)) = (facts["topic"].as_str(), facts["topic_id"].as_str())
+    {
+        values.insert("topic", topic.into());
+    }
+    if rule == "feed_ready"
+        && let Some(period) = facts["period"].as_str()
+    {
+        values.insert("period", period.into());
+    }
+    Some(speech::Candidate {
+        rule,
+        profile,
+        page,
+        evidence,
+        values,
+        links,
+        pages: Vec::new(),
+    })
+}
+
 fn session(mut stream: UnixStream, core: &Mutex<Core>) -> io::Result<()> {
     let Some(hello) = read_frame(&mut stream)? else {
         return Ok(());
@@ -193,13 +269,23 @@ fn session(mut stream: UnixStream, core: &Mutex<Core>) -> io::Result<()> {
     }
     if hello["client"] == "cli" {
         while let Some(request) = read_frame(&mut stream)? {
-            if request["type"] == "status" {
-                let status = core
+            let reply = match request["type"].as_str() {
+                Some("status") => core
                     .lock()
                     .map_err(|_| io::Error::other("core lock poisoned"))?
-                    .status();
-                send_frame(&mut stream, &status)?;
-            }
+                    .status(),
+                #[cfg(feature = "test-inject")]
+                Some("inject") => {
+                    let mut state = core
+                        .lock()
+                        .map_err(|_| io::Error::other("core lock poisoned"))?;
+                    test_candidate(&request["candidate"])
+                        .and_then(|candidate| state.speech_candidate(candidate))
+                        .unwrap_or_else(|| json!({"type":"error","code":"bad_candidate"}))
+                }
+                _ => json!({"type":"error","code":"unknown_type"}),
+            };
+            send_frame(&mut stream, &reply)?;
         }
         return Ok(());
     }
@@ -221,17 +307,35 @@ fn session(mut stream: UnixStream, core: &Mutex<Core>) -> io::Result<()> {
         .as_str()
         .filter(|name| !name.is_empty())
         .unwrap_or(identifier);
-    let device = {
-        let mut core = core
+    let peer = NEXT_PEER.fetch_add(1, Ordering::Relaxed);
+    let (sender, messages) = mpsc::sync_channel(64);
+    let mut writer = stream.try_clone()?;
+    writer.set_write_timeout(Some(Duration::from_secs(5)))?;
+    {
+        let mut state = core
             .lock()
             .map_err(|_| io::Error::other("core lock poisoned"))?;
-        core.connect_profile(identifier, name)?;
-        core.device.clone()
-    };
-
-    let result = extension_roundtrip(&mut stream, core, identifier, &device);
+        state.connect_profile(identifier, name)?;
+        let welcome = json!({"type":"welcome","device_id":state.device,
+            "soul_name":state.speech.soul.name,"protocol":PROTOCOL});
+        sender.send(welcome).map_err(io::Error::other)?;
+        sender
+            .send(json!({"type":"cat_state","tab_id":null,"state":"idle"}))
+            .map_err(io::Error::other)?;
+        state.speech.connect(peer, identifier, sender.clone());
+    }
+    thread::spawn(move || {
+        for reply in messages {
+            if send_frame(&mut writer, &reply).is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown(Shutdown::Both);
+    });
+    let result = extension_roundtrip(&mut stream, core, identifier, peer, &sender);
     if let Ok(mut core) = core.lock() {
         core.disconnect_profile(identifier);
+        core.speech.disconnect(peer);
     }
     result
 }
@@ -302,20 +406,172 @@ fn semantic_search(core: &Mutex<Core>, message: &Value, images: bool) -> Value {
     json!({"type":"memory_results","req_id":request,"results":results})
 }
 
+fn reading_dashboard(core: &Mutex<Core>, message: &Value) -> Value {
+    let Some(request) = message["req_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 64)
+    else {
+        return json!({"type":"memory_error","code":"bad_request"});
+    };
+    let error = json!({"type":"memory_error","req_id":request,"code":"memory_unavailable"});
+    let (reader, wiki_available) = {
+        let Some(state) = core.lock().ok() else {
+            return error;
+        };
+        let Some(reader) = state
+            .memory
+            .as_ref()
+            .and_then(|store| store.open_reader().ok())
+        else {
+            return error;
+        };
+        (reader, state.wiki_model.is_some())
+    };
+    let snapshot = reader.connection();
+    let (Ok(mut reading), Ok(youtube), Ok(sentences)) = (
+        topics::build(snapshot),
+        feed::report(snapshot, Utc::now().timestamp()),
+        wiki::sentences(snapshot),
+    ) else {
+        return error;
+    };
+    reading.topics.truncate(40);
+    for topic in &mut reading.topics {
+        topic.sources.truncate(8);
+    }
+    json!({
+        "type":"memory_dashboard", "req_id":request, "reading":reading, "youtube":youtube,
+        "wiki":sentences, "wiki_available":wiki_available,
+    })
+}
+
+fn build_wiki(core: &Mutex<Core>, profile: &str, message: &Value) -> Value {
+    let Some(request) = message["req_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 64)
+    else {
+        return json!({"type":"memory_error","code":"bad_request"});
+    };
+    let error = |code| json!({"type":"memory_error","req_id":request,"code":code});
+    let Some(key) = message["topic"].as_str().filter(|topic| {
+        topic
+            .strip_prefix("page:")
+            .is_some_and(|id| id.parse::<i64>().is_ok_and(|id| id > 0))
+    }) else {
+        return error("bad_request");
+    };
+    let (reader, model) = {
+        let Ok(state) = core.lock() else {
+            return error("memory_unavailable");
+        };
+        let Some(reader) = state
+            .memory
+            .as_ref()
+            .and_then(|store| store.open_reader().ok())
+        else {
+            return error("memory_unavailable");
+        };
+        let Some(model) = state.wiki_model.clone() else {
+            return error("wiki_unavailable");
+        };
+        (reader, model)
+    };
+    let Ok(mut model) = model.try_lock() else {
+        return error("wiki_busy");
+    };
+    let Ok(candidates) = wiki::candidates(reader.connection(), key) else {
+        return error("memory_unavailable");
+    };
+    drop(reader);
+    if candidates.is_empty() {
+        return error("wiki_no_sources");
+    }
+    let Ok(answer) = model.generate(&wiki::prompt(&candidates)) else {
+        return error("wiki_unavailable");
+    };
+    let Ok(mut state) = core.lock() else {
+        return error("memory_unavailable");
+    };
+    let Some(store) = &mut state.memory else {
+        return error("memory_unavailable");
+    };
+    match wiki::replace_with_selection(
+        store.writer(),
+        key,
+        &candidates,
+        &answer,
+        Utc::now().timestamp(),
+    ) {
+        Ok(Some(count)) if count > 0 => {
+            if let Ok(sentences) = wiki::sentences(store.connection()) {
+                let selected = sentences
+                    .into_iter()
+                    .filter(|item| item.topic == key)
+                    .collect::<Vec<_>>();
+                if let Some(first) = selected.first() {
+                    let evidence = selected
+                        .iter()
+                        .map(|item| {
+                            let digest = format!("{:x}", Sha256::digest(item.text.as_bytes()));
+                            format!("wiki:{}:{}", item.source.page_id, &digest[..16])
+                        })
+                        .collect();
+                    let candidate = speech::Candidate {
+                        rule: "wiki_updated".into(),
+                        profile: profile.into(),
+                        page: first.source.url.clone(),
+                        evidence,
+                        values: BTreeMap::from([("topic", first.source.title.clone())]),
+                        links: selected
+                            .iter()
+                            .map(|item| speech::Link {
+                                url: item.source.url.clone(),
+                                title: item.source.title.clone(),
+                            })
+                            .collect(),
+                        pages: selected.iter().map(|item| item.source.page_id).collect(),
+                    };
+                    state.speech_candidate(candidate);
+                }
+            }
+            json!({"type":"wiki_built","req_id":request,"topic":key,"sentences":count})
+        }
+        Ok(_) => error("wiki_no_selection"),
+        Err(_) => error("memory_unavailable"),
+    }
+}
+
+fn mention_reading(core: &Mutex<Core>, profile: &str, page: &str) {
+    let reader = core
+        .lock()
+        .ok()
+        .and_then(|state| state.memory.as_ref()?.open_reader().ok());
+    let Some(reader) = reader else {
+        return;
+    };
+    let candidate = speech::previous(reader.connection(), profile, page)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            speech::feed_ready(reader.connection(), profile, page)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| speech::related(&reader, profile, page).ok().flatten());
+    if let Some(candidate) = candidate
+        && let Ok(mut state) = core.lock()
+    {
+        state.speech_candidate(candidate);
+    }
+}
+
 fn extension_roundtrip(
     stream: &mut UnixStream,
     core: &Mutex<Core>,
     profile: &str,
-    device: &str,
+    peer: u64,
+    sender: &mpsc::SyncSender<Value>,
 ) -> io::Result<()> {
-    send_frame(
-        stream,
-        &json!({"type":"welcome","device_id":device,"soul_name":"보리","protocol":PROTOCOL}),
-    )?;
-    send_frame(
-        stream,
-        &json!({"type":"cat_state","tab_id":null,"state":"idle"}),
-    )?;
     while let Some(message) = read_frame(stream)? {
         let Some(kind) = message["type"].as_str() else {
             continue;
@@ -323,19 +579,70 @@ fn extension_roundtrip(
         if kind == "search_memory"
             && let Some(mode @ ("meaning" | "image")) = message["mode"].as_str()
         {
-            send_frame(stream, &semantic_search(core, &message, mode == "image"))?;
+            sender
+                .send(semantic_search(core, &message, mode == "image"))
+                .map_err(io::Error::other)?;
+            continue;
+        }
+        if matches!(kind, "memory_dashboard" | "build_wiki") {
+            let reply = if kind == "memory_dashboard" {
+                reading_dashboard(core, &message)
+            } else {
+                build_wiki(core, profile, &message)
+            };
+            sender.send(reply).map_err(io::Error::other)?;
             continue;
         }
         let mut shared = core
             .lock()
             .map_err(|_| io::Error::other("core lock poisoned"))?;
         let reply = match kind {
+            "youtube_feed_event" => {
+                if let Some(memory) = &shared.memory {
+                    let _ = feed::receive(
+                        memory.connection(),
+                        profile,
+                        &message["event"],
+                        Utc::now().timestamp(),
+                    );
+                }
+                None
+            }
             "save_page" | "search_memory" | "delete_memory" | "import_history" => {
                 Some(shared.memory_reply(profile, kind, &message))
             }
-            "get_log" => Some(json!({"type":"log","req_id":message["req_id"],"rows":[]})),
+            "tab" => {
+                let page = shared.speech.tab(peer, &message);
+                drop(shared);
+                if let Some(page) = page {
+                    mention_reading(core, profile, &page);
+                }
+                continue;
+            }
+            "tab_closed" => {
+                shared.speech.forget_tab(peer, &message);
+                None
+            }
+            "input" => {
+                shared.speech.input(peer, &message, Utc::now());
+                None
+            }
+            "shown" => {
+                if let Some(memory) = &shared.memory {
+                    let _ = speech::mark_shown(memory.connection(), profile, &message);
+                }
+                None
+            }
+            "get_log" => Some(
+                shared
+                    .memory
+                    .as_ref()
+                    .and_then(|memory| speech::log(memory.connection(), profile, &message).ok())
+                    .unwrap_or_else(|| json!({"type":"log","req_id":message["req_id"],"rows":[]})),
+            ),
+
             "set_profile_name" => {
-                if let Some(name) = message["profile_name"]
+                if let Some(name) = message["name"]
                     .as_str()
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
@@ -358,7 +665,7 @@ fn extension_roundtrip(
         }
         drop(shared);
         if let Some(reply) = reply {
-            send_frame(stream, &reply)?;
+            sender.send(reply).map_err(io::Error::other)?;
         }
     }
     Ok(())
@@ -412,9 +719,21 @@ fn run(home: PathBuf, key: Option<[u8; 32]>) -> io::Result<ExitCode> {
     let core = Arc::new(Mutex::new(Core {
         memory,
         index: index.clone(),
+        wiki_model: Model::discover_wiki(&home).map(|model| Arc::new(Mutex::new(model))),
         connections: HashMap::new(),
         device,
+        speech: speech::Speech::new(&home),
     }));
+    let housekeeping = Arc::clone(&core);
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_millis(250));
+            let Ok(mut state) = housekeeping.lock() else {
+                return;
+            };
+            state.tick();
+        }
+    });
     if let Some(index) = index {
         index.start(core.clone(), |core| core.memory.as_mut());
     }

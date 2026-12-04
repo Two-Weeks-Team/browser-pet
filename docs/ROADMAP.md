@@ -6,8 +6,8 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 |---|---|---|
 | M0 Measurements | none | Text, index and image baselines complete. |
 | M1 Soul | 0.1.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0). Isolated and usual Chrome checks passed. |
-| M2a Memory: capture and search | 0.2.0 | In development |
-| M2b Memory: wiki, feed record, dashboard | 0.3.0 | Planned |
+| M2a Memory: capture and search | 0.2.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.2.0). Usual Chrome first-memory check passed. |
+| M2b Memory: wiki, feed record, dashboard | 0.3.0 | [Release stage](https://github.com/Two-Weeks-Team/memex-in-browser/milestone/3) |
 | M2c First installable release | 0.4.0 | Planned |
 | M3 Harness | 0.5.0 | Planned |
 | M4 Voice | 0.6.0 | Planned |

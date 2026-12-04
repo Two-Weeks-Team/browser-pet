@@ -184,6 +184,10 @@ impl MemoryStore {
         &self.db
     }
 
+    pub fn writer(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+
     pub fn save(
         &mut self,
         url: &str,
@@ -299,9 +303,15 @@ impl MemoryStore {
         statement.query_map([expression], hit)?.collect()
     }
 
-    fn ranked_ids(&self, query: &[f32; DIMENSIONS], sql: &str) -> rusqlite::Result<Vec<i64>> {
+    fn ranked_ids(
+        &self,
+        query: &[f32; DIMENSIONS],
+        sql: &str,
+        args: impl rusqlite::Params,
+        minimum: f32,
+    ) -> rusqlite::Result<Vec<i64>> {
         let mut statement = self.db.prepare(sql)?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query(args)?;
         let mut best = Vec::with_capacity(SEARCH_LIMIT + 1);
         while let Some(row) = rows.next()? {
             let identifier = row.get::<_, i64>(0)?;
@@ -316,7 +326,7 @@ impl MemoryStore {
                     value * query
                 })
                 .sum::<f32>();
-            if !score.is_finite() {
+            if !score.is_finite() || score < minimum {
                 continue;
             }
             best.push((identifier, score));
@@ -334,6 +344,8 @@ impl MemoryStore {
         let identifiers = self.ranked_ids(
             query,
             "SELECT id, embedding FROM pages WHERE embedding IS NOT NULL",
+            [],
+            f32::NEG_INFINITY,
         )?;
         let mut fetch = self
             .db
@@ -344,10 +356,49 @@ impl MemoryStore {
             .collect()
     }
 
+    pub fn related(
+        &self,
+        page: &str,
+        since: &str,
+    ) -> rusqlite::Result<Option<(i64, Vec<SearchHit>)>> {
+        let Some(canonical) = normalize_url(page) else {
+            return Ok(None);
+        };
+        let source = self.db.query_row(
+            "SELECT id, embedding FROM pages WHERE page_key=?1 AND embedding IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [&canonical],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        ).optional()?;
+        let Some((identifier, bytes)) = source else {
+            return Ok(None);
+        };
+        let mut vector = [0.0; DIMENSIONS];
+        for (value, chunk) in vector.iter_mut().zip(bytes.chunks_exact(4)) {
+            *value = f32::from_le_bytes(chunk.try_into().expect("stored floats occupy four bytes"));
+        }
+        let identifiers = self.ranked_ids(
+            &vector,
+            "SELECT id,embedding FROM pages WHERE page_key<>?1 AND embedding IS NOT NULL
+             AND EXISTS(SELECT 1 FROM page_visits WHERE page_id=pages.id AND recorded_at>=?2)",
+            (&canonical, since),
+            0.65,
+        )?;
+        let mut fetch = self
+            .db
+            .prepare("SELECT id,url,title FROM pages WHERE id=?1")?;
+        let hits = identifiers
+            .into_iter()
+            .map(|id| fetch.query_row([id], hit))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((!hits.is_empty()).then_some((identifier, hits)))
+    }
+
     pub fn images(&self, query: &[f32; DIMENSIONS]) -> rusqlite::Result<Vec<ImageHit>> {
         let identifiers = self.ranked_ids(
             query,
             "SELECT id, embedding FROM page_images WHERE embedding IS NOT NULL",
+            [],
+            f32::NEG_INFINITY,
         )?;
         let mut fetch = self.db.prepare(
             "SELECT pages.id, pages.url, pages.title, page_images.alt, page_images.thumbnail

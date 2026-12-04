@@ -1,10 +1,10 @@
-use mib_core::open_memory;
+use mib_core::{SCHEMA_VERSION, open_memory};
 use rusqlite::Connection;
 use std::fs;
 use std::path::PathBuf;
 
 #[test]
-fn opens_the_sixth_schema_with_sqlcipher_and_fts5() {
+fn opens_the_current_schema_with_sqlcipher_and_fts5() {
     let path = PathBuf::from(format!(
         "/tmp/mib-rust-schema-{}.sqlite3",
         std::process::id()
@@ -14,7 +14,7 @@ fn opens_the_sixth_schema_with_sqlcipher_and_fts5() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        6
+        SCHEMA_VERSION
     );
     let cipher = db
         .pragma_query_value(None, "cipher_version", |row| row.get::<_, String>(0))

@@ -32,7 +32,7 @@ from memex_in_browser.paths import db_path, socket_path, soul_path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "extension"
-ARTIFACTS = ROOT / "e2e" / "artifacts"
+ARTIFACTS = Path(os.environ.get("MIB_E2E_ARTIFACTS", ROOT / "e2e" / "artifacts"))
 FIXTURE_PAGE = (ROOT / "e2e" / "fixtures" / "page.html").read_bytes()
 # A, B and C are the three profiles of criterion ①. D holds the typing tests, which fill its hourly cap
 # first, so their speech never uses up a bubble another test needs. Within a profile every test makes
@@ -45,6 +45,7 @@ PROFILES = ("A", "B", "C", "D", "E")
 # <user-data-dir>/NativeMessagingHosts; "browser" alone does not connect. See docs/M1_ACCEPTANCE.md.
 NM_MODE = os.environ.get("MIB_E2E_NM", "user-data")
 HEADLESS = os.environ.get("MIB_E2E_HEADED") != "1"
+SPEECH_KEY = b"m" * 32
 
 
 def wait(pred, timeout: float, interval: float = 0.1):
@@ -96,6 +97,8 @@ class Env:
 
 def spawn_core(h: Path, log: Path, *, memory_key: bytes | None = None) -> subprocess.Popen:
     env = dict(os.environ, MIB_HOME=str(h))
+    if memory_key is None and env.get("MIB_E2E_NATIVE_SPEECH") == "1":
+        memory_key = SPEECH_KEY
     if native := os.environ.get("MIB_E2E_NATIVE_CORE"):
         args = [str(Path(native).resolve(strict=True)), "run"]
     else:
@@ -162,6 +165,11 @@ def revisit_facts(title="테스트 페이지", profile_name="업무"):
 
 def db(env: Env) -> sqlite3.Connection:
     # Read-only look at the speech log for assertions; the core stays the only writer.
+    if os.environ.get("MIB_E2E_NATIVE_SPEECH") == "1":
+        from sqlcipher3 import dbapi2
+        connection = dbapi2.connect(f"file:{env.h / 'memory.sqlite3'}?mode=ro", uri=True)
+        connection.execute(f"""PRAGMA key = "x'{SPEECH_KEY.hex()}'" """)
+        return connection
     return sqlite3.connect(f"file:{db_path(env.h)}?mode=ro", uri=True)
 
 

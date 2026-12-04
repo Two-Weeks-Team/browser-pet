@@ -44,14 +44,14 @@ final class FrameTests: XCTestCase {
         XCTAssertEqual(StatusLine.error(for: st), "rules.revisit.template: unknown placeholder {days}")
     }
 
-    func testPythonPathPrefersEnvironment() {
-        let bundle = URL(fileURLWithPath: "/Applications/X.app/Contents/Resources")
+    func testCorePathPrefersEnvironment() {
+        let bundle = URL(fileURLWithPath: "/Applications/X.app/Contents/MacOS/MemexInBrowserApp")
         XCTAssertEqual(
-            CoreProcess.pythonURL(environment: ["MIB_PYTHON": "/opt/py/bin/python3"], resources: bundle).path,
-            "/opt/py/bin/python3")
+            CoreProcess.coreURL(environment: ["MIB_CORE": "/opt/memex/bin/mib-core"], executable: bundle).path,
+            "/opt/memex/bin/mib-core")
         XCTAssertEqual(
-            CoreProcess.pythonURL(environment: [:], resources: bundle).path,
-            "/Applications/X.app/Contents/Resources/python/bin/python3")
+            CoreProcess.coreURL(environment: [:], executable: bundle).path,
+            "/Applications/X.app/Contents/MacOS/mib-core")
     }
 
     func testHomeFollowsMIBHome() {
@@ -60,8 +60,8 @@ final class FrameTests: XCTestCase {
         XCTAssertEqual(Paths.socket(home: URL(fileURLWithPath: "/tmp/h")).path, "/tmp/h/core.sock")
     }
 
-    func testCoreRunsIsolated() {
-        XCTAssertEqual(CoreProcess.arguments, ["-I", "-B", "-m", "memex_in_browser.cli", "run"])
+    func testCoreRunsInServerMode() {
+        XCTAssertEqual(CoreProcess.arguments, ["run"])
     }
 
     func testExitCodeThreeIsNotAnError() {

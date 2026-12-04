@@ -1,7 +1,9 @@
 use crate::store::{DIMENSIONS, MemoryStore, Pending};
 use crate::wire::{read_frame, send_frame};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::env;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -9,6 +11,19 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 pub const SWIFT_MODEL_REVISION: &str = "embeddinggemma-2-8bit-7505ef2-swift-3.33.0-image70";
+
+fn verify_assets(directory: &Path, checksums: &str) -> bool {
+    checksums.lines().all(|line| {
+        let (expected, name) = line
+            .split_once("  ")
+            .expect("checksum line contains a filename");
+        let Ok(mut file) = File::open(directory.join(name)) else {
+            return false;
+        };
+        let mut hash = Sha256::new();
+        io::copy(&mut file, &mut hash).is_ok() && format!("{:x}", hash.finalize()) == expected
+    })
+}
 
 struct ModelProcess {
     child: Child,
@@ -26,6 +41,7 @@ impl Drop for ModelProcess {
 pub struct Model {
     executable: PathBuf,
     directory: PathBuf,
+    wiki: bool,
     process: Option<ModelProcess>,
 }
 
@@ -40,21 +56,65 @@ impl Model {
             })?;
         let directory = env::var_os("MIB_EMBEDDING_MODEL_PATH")
             .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("models/embeddinggemma-2-8bit"));
-        if !executable.is_file() || !directory.join("model.safetensors").is_file() {
+            .unwrap_or_else(|| home.join("models/embeddinggemma-2-8bit-image70"));
+        if !executable.is_file()
+            || !verify_assets(
+                &directory,
+                include_str!("../../model-assets/embeddinggemma.sha256"),
+            )
+        {
             return None;
         }
         Some(Self {
             executable,
             directory,
+            wiki: false,
             process: None,
         })
     }
 
+    pub fn discover_wiki(home: &Path) -> Option<Self> {
+        let executable = env::var_os("MIB_MODEL_BRIDGE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::current_exe()
+                    .ok()
+                    .map(|file| file.with_file_name("mib-model"))
+            })?;
+        let directory = env::var_os("MIB_WIKI_MODEL_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("models/qwen3-0.6b-4bit"));
+        if !executable.is_file()
+            || !verify_assets(&directory, include_str!("../../model-assets/qwen3.sha256"))
+        {
+            return None;
+        }
+        Some(Self {
+            executable,
+            directory,
+            wiki: true,
+            process: None,
+        })
+    }
+
+    pub fn generate(&mut self, prompt: &str) -> io::Result<String> {
+        let reply = self.request(json!({"prompt": prompt}));
+        self.process.take();
+        reply?
+            .get("generated")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| io::Error::other("local wiki model did not return a selection"))
+    }
+
     fn connect(&mut self) -> io::Result<&mut ModelProcess> {
         if self.process.is_none() {
-            let mut child = Command::new(&self.executable)
-                .arg(&self.directory)
+            let mut command = Command::new(&self.executable);
+            command.arg(&self.directory);
+            if self.wiki {
+                command.arg("wiki");
+            }
+            let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -76,7 +136,7 @@ impl Model {
         Ok(self.process.as_mut().expect("the process is connected"))
     }
 
-    fn request(&mut self, request: Value) -> io::Result<[f32; DIMENSIONS]> {
+    fn request(&mut self, request: Value) -> io::Result<Value> {
         let response = {
             let process = self.connect()?;
             send_frame(&mut process.input, &request).and_then(|()| read_frame(&mut process.output))
@@ -88,6 +148,11 @@ impl Model {
                 return Err(io::Error::other("local model process disconnected"));
             }
         };
+        Ok(response)
+    }
+
+    fn embed(&mut self, request: Value) -> io::Result<[f32; DIMENSIONS]> {
+        let response = self.request(request)?;
         let raw = response
             .get("vector")
             .and_then(Value::as_array)
@@ -105,15 +170,15 @@ impl Model {
     }
 
     pub fn query(&mut self, text: &str) -> io::Result<[f32; DIMENSIONS]> {
-        self.request(json!({"text": format!("task: search result | query: {text}")}))
+        self.embed(json!({"text": format!("task: search result | query: {text}")}))
     }
 
     fn document(&mut self, work: &Pending) -> io::Result<[f32; DIMENSIONS]> {
         match work {
             Pending::Text { title, body, .. } => {
-                self.request(json!({"text": format!("title: {title} | text: {body}")}))
+                self.embed(json!({"text": format!("title: {title} | text: {body}")}))
             }
-            Pending::Image { encoded, .. } => self.request(json!({"jpeg": encoded})),
+            Pending::Image { encoded, .. } => self.embed(json!({"jpeg": encoded})),
         }
     }
 }

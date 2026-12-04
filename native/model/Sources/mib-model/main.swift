@@ -2,6 +2,7 @@ import CoreImage
 import Foundation
 import MLX
 import MLXHuggingFace
+import MLXLLM
 import MLXLMCommon
 import MLXVLM
 import Tokenizers
@@ -12,10 +13,12 @@ enum LocalModelBridge {
     private struct Request: Decodable {
         let text: String?
         let jpeg: Data?
+        let prompt: String?
     }
 
     private struct Reply: Encodable {
         var vector: [Float]?
+        var generated: String?
         var error: String?
     }
 
@@ -53,16 +56,41 @@ enum LocalModelBridge {
     }
 
     static func main() async throws {
-        guard CommandLine.arguments.count == 2 else { throw PipeError.invalidSize }
+        let arguments = CommandLine.arguments
+        guard arguments.count == 2 || (arguments.count == 3 && arguments[2] == "wiki") else {
+            throw PipeError.invalidSize
+        }
+        let generating = arguments.count == 3
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let input = FileHandle.standardInput
         let output = FileHandle.standardOutput
         Memory.cacheLimit = 0
         var embedder: EmbeddingGemma2Embedding?
+        var writer: ModelContainer?
         while let payload = try frame(from: input) {
             let reply: Reply
             do {
                 let request = try JSONDecoder().decode(Request.self, from: payload)
+                if generating {
+                    guard let prompt = request.prompt, prompt.utf8.count <= 16_000 else {
+                        throw PipeError.invalidSize
+                    }
+                    if writer == nil {
+                        writer = try await LLMModelFactory.shared.loadContainer(
+                            from: directory, using: #huggingFaceTokenizerLoader()
+                        )
+                    }
+                    guard let writer else { throw PipeError.invalidSize }
+                    let session = ChatSession(
+                        writer,
+                        instructions: "Select the best excerpt numbers. Output only a JSON array.",
+                        generateParameters: GenerateParameters(maxTokens: 80, temperature: 0.0),
+                        additionalContext: ["enable_thinking": false]
+                    )
+                    let generated = try await session.respond(to: prompt + "\n/no_think")
+                    try send(Reply(generated: generated), to: output)
+                    continue
+                }
                 if embedder == nil {
                     embedder = try await EmbeddingGemma2Embedding(
                         modelDirectory: directory,

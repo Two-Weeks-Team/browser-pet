@@ -1,0 +1,224 @@
+"""Chrome coverage for local wiki sources and YouTube feed observations."""
+
+import contextlib
+import os
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+from playwright.sync_api import expect
+from sqlcipher3 import dbapi2
+
+from conftest import connected, start_core, wait
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("MIB_E2E_NATIVE_CORE"), reason="set MIB_E2E_NATIVE_CORE to a built mib-core",
+)
+KEY = b"u" * 32
+YOUTUBE = "https://www.youtube.com"
+WEEK = 7 * 24 * 60 * 60
+
+
+def restart(env):
+    env.core.terminate()
+    env.core.wait(5)
+    env.core = start_core(env.h, env.core_log, memory_key=KEY)
+    assert wait(lambda: connected(env) == set(env.profile_ids.values()), 25)
+
+
+@contextlib.contextmanager
+def encrypted(env):
+    with contextlib.closing(dbapi2.connect(str(env.h / "memory.sqlite3"))) as db:
+        db.execute(f"""PRAGMA key = "x'{KEY.hex()}'" """)
+        yield db
+
+
+def panel_for(env, ctx):
+    panel = ctx.new_page()
+    panel.goto(f"chrome-extension://{env.ext_id}/sidepanel/sidepanel.html")
+    expect(panel.locator("#status")).to_contain_text("코어에 연결")
+    return panel
+
+
+def load_dashboard(panel):
+    panel.locator("#dashboard-refresh").click()
+    expect(panel.locator("#dashboard-views")).to_be_visible()
+    expect(panel.locator("#dashboard-refresh")).to_be_enabled()
+
+
+def test_youtube_impressions_clicks_and_dashboard(env):
+    restart(env)
+    ctx = env.contexts["A"]
+    state = {"load": 0, "broken": False}
+    seen, clicked = [], []
+    search_video = "search00001"
+    private_query = "never-save-this-search-123"
+
+    def route(request):
+        path = urlsplit(request.request.url).path
+        if path == "/":
+            ids = [f"video{state['load']:03d}{card:03d}" for card in range(4)]
+            card_tag = "changed-card" if state["broken"] else "ytd-rich-item-renderer"
+            title_tag = "changed-layout" if state["broken"] else "yt-lockup-view-model"
+            cards = "".join(
+                f'<{card_tag} style="display:block;height:100px;{("margin-top:1500px" if index == 3 else "")}">'
+                f'<{title_tag}><a id="video-title-link" href="/watch?v={video}">'
+                f'Cooking recipe {index + 1}</a></{title_tag}></{card_tag}>'
+                for index, video in enumerate(ids)
+            )
+            body = f"<ytd-rich-grid-renderer>{cards}</ytd-rich-grid-renderer>"
+        elif path == "/results":
+            body = f'<ytd-video-renderer><a href="/watch?v={search_video}">Cooking recipe result</a></ytd-video-renderer>'
+        else:
+            body = "<p>Fictional video</p>"
+        request.fulfill(content_type="text/html; charset=utf-8", body=f"<!doctype html>{body}")
+
+    ctx.route(f"{YOUTUBE}/**", route)
+    page = ctx.new_page()
+    panel = panel_for(env, ctx)
+    try:
+        for index in range(20):
+            state["load"] = index
+            page.bring_to_front()
+            page.goto(f"{YOUTUBE}/?fixture={index}")
+            # The annotated fixture has three cards above the fold and one 1500 px below them.
+            cards = page.get_by_role("link", name="Cooking recipe")
+            should_see = [f"video{index:03d}{card:03d}" for card in range(3)]
+            for card in range(3):
+                expect(cards.nth(card)).to_be_in_viewport(ratio=0.5)
+            expect(cards.nth(3)).not_to_be_in_viewport()
+            seen.extend(should_see)
+            # Wait for recorded visibility before clicking, so a click alone cannot pass this assertion.
+            def all_visible_recorded():
+                with encrypted(env) as db:
+                    return db.execute(
+                        "SELECT count(*) FROM feed_events WHERE source='impression'"
+                    ).fetchone()[0] >= len(seen) - 2
+            assert wait(all_visible_recorded, 4)
+            target = index % 3
+            clicked.append(should_see[target])
+            cards.nth(target).click()
+            page.wait_for_url(f"{YOUTUBE}/watch?v={clicked[-1]}")
+
+        page.goto(f"{YOUTUBE}/results?search_query={private_query}")
+        page.get_by_role("link", name="Cooking recipe result").click()
+        page.wait_for_url(f"{YOUTUBE}/watch?v={search_video}")
+
+        def persisted():
+            with encrypted(env) as db:
+                return db.execute("SELECT count(*) FROM feed_events WHERE source='search'").fetchone()[0]
+        assert wait(persisted, 5)
+        with encrypted(env) as db:
+            stored = db.execute("SELECT video_id FROM feed_events WHERE source='impression'").fetchall()
+            paired = db.execute(
+                """SELECT child.video_id, parent.video_id
+                   FROM feed_events child JOIN feed_events parent ON child.impression_id=parent.id
+                   WHERE child.source='recommendation' AND parent.source='impression'
+                     AND child.profile_id=parent.profile_id ORDER BY child.rowid"""
+            ).fetchall()
+            added_search = db.execute("SELECT video_id, topic FROM feed_events WHERE source='search'").fetchall()
+        recorded = [video for (video,) in stored]
+        assert len(set(recorded) & set(seen)) / len(seen) >= 0.90
+        assert sorted(recorded) == sorted(set(recorded) & set(seen))
+        assert paired == [(video, video) for video in clicked]
+        assert added_search == [(search_video, "food")]
+
+        load_dashboard(panel)
+        expect(panel.locator("#youtube-status")).to_contain_text("수집 중")
+        expect(panel.locator("#youtube-comparison")).to_be_hidden()
+
+        # Age a single observation while the core is stopped.
+        env.core.terminate()
+        env.core.wait(5)
+        with encrypted(env) as db:
+            db.execute(
+                "UPDATE feed_events SET seen_at=? WHERE id=(SELECT id FROM feed_events ORDER BY rowid LIMIT 1)",
+                (int(time.time()) - WEEK,),
+            )
+            db.commit()
+        env.core = start_core(env.h, env.core_log, memory_key=KEY)
+        assert wait(lambda: connected(env) == set(env.profile_ids.values()), 25)
+        load_dashboard(panel)
+        expect(panel.locator("#youtube-comparison")).to_be_visible()
+        expect(panel.locator("#youtube-topics").get_by_role("row")).to_contain_text("음식")
+        expect(panel.locator("#youtube-topics td").nth(1)).to_have_text("20")
+        expect(panel.locator("#youtube-topics td").nth(2)).to_have_text("1")
+
+        state["broken"] = True
+        page.bring_to_front()
+        page.goto(f"{YOUTUBE}/?fixture=broken")
+
+        def recorder_broken():
+            with encrypted(env) as db:
+                return db.execute("SELECT broken FROM feed_health").fetchone() == (1,)
+        assert wait(recorder_broken, 12)
+        load_dashboard(panel)
+        expect(panel.locator("#youtube-status")).to_contain_text("기록기가 화면의 추천 카드를 읽지 못했어요")
+        print(f"YouTube fixture: {len(recorded)}/{len(seen)} visible, {len(paired)}/20 linked, one search click")
+    finally:
+        page.close()
+        panel.close()
+        ctx.unroute(f"{YOUTUBE}/**", route)
+
+
+@pytest.mark.skipif(not os.environ.get("MIB_WIKI_MODEL_PATH"), reason="requires the pinned local wiki model")
+def test_wiki_model_links_original_and_excludes_sensitive_pages(env):
+    restart(env)
+    ctx = env.contexts["B"]
+    root = "https://wiki-test.example/"
+    fixture = {
+        "park": ("Park restoration", "The violet path in the fictional park crosses a wooden bridge. "
+                 "A green triangle marks the entrance to the invented trail."),
+        "health": ("Health advice", "The doctor will diagnose the patient's symptoms this afternoon."),
+        "money": ("Financial advice", "The article discusses a personal bank account and tax return."),
+    }
+
+    def route(request):
+        title, body = fixture[urlsplit(request.request.url).path.strip("/")]
+        html = f"<!doctype html><title>{title}</title><main><h1>{title}</h1><p>{body}</p></main>"
+        request.fulfill(content_type="text/html; charset=utf-8", body=html)
+
+    ctx.route(f"{root}**", route)
+    panel = panel_for(env, ctx)
+    page = ctx.new_page()
+    try:
+        for path in fixture:
+            page.goto(root + path)
+            page.bring_to_front()
+            panel.locator("#save-page").evaluate("(button) => button.click()")
+            expect(panel.locator("#save-page-result")).to_have_text("이 페이지를 저장했어요.")
+        load_dashboard(panel)
+
+        for path in ("health", "money"):
+            details = panel.locator("#reading-topics details").filter(has_text=fixture[path][0])
+            details.locator("summary").click()
+            details.get_by_role("button", name="이 주제로 위키 만들기").click()
+            expect(panel.locator("#wiki-status")).to_contain_text("위키를 만들 수 있는 원문이 없어요")
+            details.locator("summary").click()
+
+        park = panel.locator("#reading-topics details").filter(has_text=fixture["park"][0])
+        park.locator("summary").click()
+        park.get_by_role("button", name="이 주제로 위키 만들기").click()
+        expect(panel.locator("#wiki-status")).to_contain_text("원문에 연결된 문장", timeout=90000)
+        links = panel.locator("#wiki-topics a")
+        assert 0 < links.count() <= 4
+        for link in links.all():
+            expect(link).to_have_attribute("href", root + "park")
+        with ctx.expect_page() as opened:
+            links.first.click()
+        try:
+            expect(opened.value.get_by_role("heading", name="Park restoration")).to_be_visible()
+        finally:
+            opened.value.close()
+
+        with panel.expect_download() as download:
+            panel.locator("#wiki-export").click()
+        markdown = Path(download.value.path()).read_text()
+        assert markdown.count(f"[출처](<{root}park>)") == links.count()
+        assert "diagnose" not in markdown and "bank account" not in markdown
+        print(f"Wiki model fixture: {links.count()} source-linked sentences, zero health/finance sentences")
+    finally:
+        page.close()
+        panel.close()
+        ctx.unroute(f"{root}**", route)

@@ -27,7 +27,7 @@ Release candidates, when needed, are tagged `vX.Y.Z-rc.N`. Chrome's manifest `ve
 
 The same version string is written in:
 
-- `core/pyproject.toml` (`project.version`)
+- each native package’s `Cargo.toml` (`package.version`)
 - `extension/manifest.json` (`version`, and `version_name` for release candidates)
 - the Mac app's `Info.plist` (`CFBundleShortVersionString`)
 - `CHANGELOG.md` (the release heading)

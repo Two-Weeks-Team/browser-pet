@@ -28,6 +28,7 @@ function loadReadingRules() {
   return readingRulesReady;
 }
 const pending = new Map(); // req_id -> sendResponse
+const feedQueue = [];
 const tabs = new Map(); // tab_id -> last tab message (re-sent after reconnect)
 
 const profiles = createProfileStore(chrome.storage.local);
@@ -98,6 +99,7 @@ async function onCoreMessage(msg) {
       lastError = null;
       publishStatus();
       for (const m of tabs.values()) send(m);
+      while (feedQueue.length && send(feedQueue[0])) feedQueue.shift();
       await toAllTabs({ type: "resync" });
       break;
     case "speak":
@@ -113,6 +115,8 @@ async function onCoreMessage(msg) {
     case "memory_results":
     case "memory_deleted":
     case "memory_imported":
+    case "memory_dashboard":
+    case "wiki_built":
     case "memory_error": {
       const respond = pending.get(msg.req_id);
       if (respond) {
@@ -190,12 +194,12 @@ async function openPanel(tabId) {
   }
 }
 
-function requestMemory(fields, respond) {
+function requestMemory(fields, respond, timeout = 15000) {
   const req_id = `r${++reqSeq}`;
   const timer = setTimeout(() => {
     pending.delete(req_id);
     respond({ type: "memory_error", code: "memory_timeout" });
-  }, 15000);
+  }, timeout);
   const finish = (reply) => {
     clearTimeout(timer);
     pending.delete(req_id);
@@ -290,6 +294,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         chrome.storage.session.set({ [panelKey(sender.tab.windowId)]: logIds(msg.ids) }).catch(() => {});
       }
       openPanel(tabId).then(sendResponse, (e) => sendResponse({ ok: false, error: errorText(e) }));
+      return true;
+    case "youtube_feed_event": {
+      if (sender.frameId !== 0 || !sender.tab || sender.tab.incognito) return false;
+      let page;
+      try {
+        page = new URL(sender.url);
+      } catch (_) {
+        return false;
+      }
+      if (page.origin !== "https://www.youtube.com") return false;
+      const event = msg.event;
+      if (!event || typeof event !== "object") return false;
+      const homeKinds = ["health", "impression", "recommendation"];
+      if (!(page.pathname === "/" && homeKinds.includes(event.kind))
+          && !(page.pathname === "/results" && event.kind === "search")) return false;
+      const message = { type: "youtube_feed_event", event };
+      if (!connected || !send(message)) {
+        feedQueue.push(message);
+        if (feedQueue.length > 100) feedQueue.shift();
+      }
+      return false;
+    }
+    case "memory_dashboard":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      requestMemory({ type: "memory_dashboard" }, sendResponse);
+      return true;
+    case "build_wiki":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      requestMemory({ type: "build_wiki", topic: msg.topic }, sendResponse, 90000);
       return true;
     case "save_page":
       if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
