@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -312,6 +313,12 @@ def env():
         cleanup.callback(_keep_logs_and_uninstall, e, browsers, extra)
         e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
                                   extra_dirs=extra, launch=())
+        if relay := os.environ.get("MIB_E2E_NATIVE_RELAY"):
+            relay = Path(relay).resolve(strict=True)
+            wrapper = h / "bin" / "mib-relay"
+            wrapper.write_text(
+                f'#!/bin/sh\nexport MIB_HOME={shlex.quote(str(h))}\nexec {shlex.quote(str(relay))} "$@"\n'
+            )
 
         pw = sync_playwright().start()
         cleanup.callback(pw.stop)
