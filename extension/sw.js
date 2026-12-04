@@ -1,6 +1,7 @@
 // Service worker: one native messaging port to the core per profile.
 // It forwards tab state from content scripts to the core and speech from the core to tabs.
 
+import initReadingRules, { capture_allowed, normalize_url } from "./generated/reading_rules.js";
 import { panelKey } from "./lib/panel_pick.js";
 import { createProfileStore } from "./lib/profile.js";
 
@@ -16,6 +17,16 @@ let attempt = 0;
 let reconnectTimer = null;
 let lastError = null;
 let reqSeq = 0;
+let readingRulesReady;
+function loadReadingRules() {
+  readingRulesReady ??= initReadingRules({
+    module_or_path: chrome.runtime.getURL("generated/reading_rules_bg.wasm"),
+  }).catch((error) => {
+    readingRulesReady = undefined;
+    throw error;
+  });
+  return readingRulesReady;
+}
 const pending = new Map(); // req_id -> sendResponse
 const tabs = new Map(); // tab_id -> last tab message (re-sent after reconnect)
 
@@ -203,6 +214,10 @@ async function saveActivePage(windowId, respond) {
     }
     const snapshot = await chrome.tabs.sendMessage(tab.id, { type: "capture_page" }, { frameId: 0 });
     if (!snapshot) return respond({ type: "memory_error", code: "capture_excluded" });
+    await loadReadingRules();
+    if (!capture_allowed(snapshot.url, snapshot.title, snapshot.body)) {
+      return respond({ type: "memory_error", code: "capture_excluded" });
+    }
     requestMemory({ ...snapshot, type: "save_page" }, respond);
   } catch (_) {
     respond({ type: "memory_error", code: "capture_excluded" });
@@ -215,7 +230,9 @@ async function importHistory() {
   }
   const { hidden_sites: hiddenSites = [] } = await chrome.storage.local.get("hidden_sites");
   const items = await chrome.history.search({ text: "", startTime: 0, maxResults: 1000 });
+  await loadReadingRules();
   const pages = [];
+  const seen = new Set();
   for (const item of items) {
     if (typeof item.url !== "string" || item.url.length > 4096) continue;
     let url;
@@ -225,7 +242,12 @@ async function importHistory() {
       continue;
     }
     if (!["http:", "https:"].includes(url.protocol) || hiddenSites.includes(url.origin)) continue;
-    pages.push({ url: item.url, title: (item.title || "").slice(0, 300) });
+    const title = (item.title || "").slice(0, 300);
+    if (!capture_allowed(item.url, title, "")) continue;
+    const key = normalize_url(item.url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    pages.push({ url: item.url, title });
   }
   let added = 0;
   for (let index = 0; index < pages.length; index += 25) {

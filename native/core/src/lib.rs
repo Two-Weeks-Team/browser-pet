@@ -50,3 +50,7 @@ pub fn open_memory(path: &Path, key: &[u8; 32]) -> StoreResult<Connection> {
     }
     Ok(connection)
 }
+
+pub mod store;
+
+pub mod wire;

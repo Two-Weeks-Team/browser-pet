@@ -96,7 +96,10 @@ class Env:
 
 def spawn_core(h: Path, log: Path, *, memory_key: bytes | None = None) -> subprocess.Popen:
     env = dict(os.environ, MIB_HOME=str(h))
-    args = [sys.executable, "-m", "memex_in_browser.cli", "run"]
+    if native := os.environ.get("MIB_E2E_NATIVE_CORE"):
+        args = [str(Path(native).resolve(strict=True)), "run"]
+    else:
+        args = [sys.executable, "-m", "memex_in_browser.cli", "run"]
     if memory_key is not None:
         args.append("--memory-key-stdin")
     with open(log, "ab") as out:

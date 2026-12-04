@@ -13,6 +13,9 @@
   "optional_permissions": [
     "history"
   ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "background": {
     "service_worker": "sw.js",
     "type": "module"
