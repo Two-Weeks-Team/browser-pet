@@ -12,6 +12,10 @@ Reviewed on 2026-12-04. The [first stored decision](decisions/0001-store-project
 
 Complete M1 acceptance before relying on its release. The proposed M5a and M5b versions remain in the roadmap. Their GitHub milestones can be registered when those stages are scheduled.
 
+## First memory recovery
+
+On 2026-12-04, a fresh Codex session read `d9ea845bec7cf91846e70ab4d6f7999d00954100:docs/decisions/0001-store-project-memory.md` with `git show`. It recovered the decision, rationale, origin and next step from that record. The session reported an active goal and began preparing the remaining M1 checks against the current PR #2 head. This verifies recovery from the repository. M5a covers import and retrieval through the product.
+
 ## Review decisions
 
 | Finding | Response and remaining evidence |
