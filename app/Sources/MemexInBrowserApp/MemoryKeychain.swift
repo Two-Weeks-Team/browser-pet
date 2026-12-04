@@ -11,15 +11,26 @@ enum MemoryKeychain {
         case security(OSStatus)
     }
 
-    static func loadOrCreate(home: URL) throws -> Data {
+    private static func identity(home: URL) -> [String: Any] {
         let address = home.standardizedFileURL.resolvingSymlinksInPath().path
         let account = SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
-        let identity: [String: Any] = [
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false,
         ]
+    }
+
+    static func remove(home: URL) throws {
+        let status = SecItemDelete(identity(home: home) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeyError.security(status)
+        }
+    }
+
+    static func loadOrCreate(home: URL) throws -> Data {
+        let identity = identity(home: home)
         if let existing = try read(identity) { return existing }
 
         // A missing key for an existing store is a recovery problem. A new key could never open it.

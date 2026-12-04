@@ -6,6 +6,7 @@ umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ASSETS="$ROOT/native/model-assets"
 MODELS="${MIB_HOME:-$HOME/Library/Application Support/MemexInBrowser}/models"
+MODEL_CACHE="${MIB_MODEL_CACHE:-}"
 mkdir -p "$MODELS"
 STAGE="$(mktemp -d "$MODELS/.model-download.XXXXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
@@ -31,6 +32,8 @@ install_model() {
     rm -f "$temp"
     if [[ "$filename" == processor_config.json ]]; then
       cp "$ASSETS/processor_config.json" "$temp"
+    elif [[ -n "$MODEL_CACHE" ]] && verified "$digest" "$MODEL_CACHE/$1/$filename"; then
+      cp "$MODEL_CACHE/$1/$filename" "$temp"
     elif [[ -n "$previous" ]] && verified "$digest" "$previous/$filename"; then
       cp "$previous/$filename" "$temp"
     else

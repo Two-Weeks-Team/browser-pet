@@ -42,7 +42,7 @@ fn expected_mode(path: &Path) -> u32 {
     }
 }
 
-fn read(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_FILE => {
             let mut contents = String::new();
@@ -74,7 +74,7 @@ fn sync_parent(path: &Path) -> io::Result<()> {
     .sync_all()
 }
 
-fn atomic_write(path: &Path, value: Option<&str>) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, value: Option<&str>) -> io::Result<()> {
     let Some(value) = value else {
         match fs::remove_file(path) {
             Ok(()) => return sync_parent(path),
@@ -106,7 +106,7 @@ fn atomic_write(path: &Path, value: Option<&str>) -> io::Result<()> {
     result
 }
 
-fn lock(path: &Path) -> io::Result<File> {
+pub(crate) fn lock(path: &Path) -> io::Result<File> {
     let file = File::open(path)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -243,7 +243,11 @@ fn fixed_origin() -> String {
     format!("chrome-extension://{id}/")
 }
 
-fn settings(home: &Path, requested: &[PathBuf], app: Option<&Path>) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn settings(
+    home: &Path,
+    requested: &[PathBuf],
+    app: Option<&Path>,
+) -> io::Result<Vec<PathBuf>> {
     if !home.is_absolute() {
         return Err(io::Error::other("use an absolute data folder path"));
     }
@@ -461,6 +465,7 @@ fn settings(home: &Path, requested: &[PathBuf], app: Option<&Path>) -> io::Resul
 pub fn run(command: &str) -> io::Result<()> {
     let mut home = None;
     let mut app = None;
+    let mut incoming = None;
     let mut requested = Vec::new();
     let mut args = env::args_os().skip(2);
     while let Some(flag) = args.next() {
@@ -470,6 +475,7 @@ pub fn run(command: &str) -> io::Result<()> {
         match flag.to_str() {
             Some("--home") if home.is_none() => home = Some(PathBuf::from(value)),
             Some("--app") if app.is_none() => app = Some(PathBuf::from(value)),
+            Some("--incoming") if incoming.is_none() => incoming = Some(PathBuf::from(value)),
             Some("--manifest-dir") => requested.push(PathBuf::from(value)),
             _ => return Err(io::Error::other("expected --home, --app or --manifest-dir")),
         }
@@ -477,9 +483,9 @@ pub fn run(command: &str) -> io::Result<()> {
     let home = home
         .or_else(super::home)
         .ok_or_else(|| io::Error::other("missing data folder path"))?;
-    if command == "install-host" {
+    if matches!(command, "install-host" | "install-app") {
         if app.is_none() {
-            return Err(io::Error::other("install-host requires --app"));
+            return Err(io::Error::other("installation requires --app"));
         }
         if requested.is_empty() {
             let base =
@@ -489,11 +495,35 @@ pub fn run(command: &str) -> io::Result<()> {
                     .join("Library/Application Support/Google/Chrome/NativeMessagingHosts"),
             );
         }
-    } else if app.is_some() || !requested.is_empty() {
-        return Err(io::Error::other("uninstall-host accepts only --home"));
     }
-    for path in settings(&home, &requested, app.as_deref())? {
-        println!("{}", path.display());
+    match command {
+        "install-app" => {
+            let source =
+                incoming.ok_or_else(|| io::Error::other("install-app requires --incoming"))?;
+            crate::lifecycle::install_app(
+                &home,
+                app.as_deref().expect("checked app"),
+                &source,
+                &requested,
+            )
+        }
+        "uninstall-app" => {
+            if incoming.is_some() || !requested.is_empty() {
+                return Err(io::Error::other("uninstall-app accepts --app and --home"));
+            }
+            let app = app.ok_or_else(|| io::Error::other("uninstall-app requires --app"))?;
+            crate::lifecycle::uninstall_app(&home, &app)
+        }
+        _ => {
+            if incoming.is_some()
+                || (command == "uninstall-host" && (app.is_some() || !requested.is_empty()))
+            {
+                return Err(io::Error::other("unexpected native host setup options"));
+            }
+            for path in settings(&home, &requested, app.as_deref())? {
+                println!("{}", path.display());
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }

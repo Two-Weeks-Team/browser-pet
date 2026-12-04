@@ -9,6 +9,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - Vision, roadmap with stage exit criteria, and versioning plan.
 - First stored project decision, project status and the planned shared project and family memory stages.
 
+## [0.4.0] - 2026-12-04
+
+- Build and install the Mac app and Chrome native host with one source setup command. An Apple Development identity or an ad hoc signature can be used.
+- Remove the app, owned host registrations, data directory and Keychain key through the source checkout’s uninstall command.
+- Document installation, first memory, Chrome profile setup, extension-folder relocation, local storage and the network measurement.
+
 ## [0.3.0] - 2026-12-04
 
 - Show reading topics and their sources, visit dates and Chrome profile shares.

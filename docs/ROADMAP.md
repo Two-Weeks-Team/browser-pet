@@ -7,8 +7,8 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 | M0 Measurements | none | Text, index and image baselines complete. |
 | M1 Soul | 0.1.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0). Isolated and usual Chrome checks passed. |
 | M2a Memory: capture and search | 0.2.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.2.0). Usual Chrome first-memory check passed. |
-| M2b Memory: wiki, feed record, dashboard | 0.3.0 | [Release stage](https://github.com/Two-Weeks-Team/memex-in-browser/milestone/3) |
-| M2c First installable release | 0.4.0 | Planned |
+| M2b Memory: wiki, feed record, dashboard | 0.3.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.3.0). |
+| M2c First installable release | 0.4.0 | [Release stage](https://github.com/Two-Weeks-Team/memex-in-browser/milestone/4) |
 | M3 Harness | 0.5.0 | Planned |
 | M4 Voice | 0.6.0 | Planned |
 | M5a Shared project memory | 0.7.0 | Planned |
@@ -146,6 +146,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 3. The README's list of stored items matches what is actually stored.
 4. The README cites the M2a criterion 5 observed result and its test scope.
 5. Following the README's uninstall steps in the automatic test removes the isolated app, data folder, Keychain item and native messaging manifest.
+6. The installed defaults run the native relay, Rust core, and local model bridge. The app reopens eligible v0.2.0 memory with the existing key and runs without a Python runtime.
 
 **Verification.** The owner follows the README in their usual macOS account and Chrome for the first-use check. Automate source installation, extension relocation and removal with isolated app, data, Keychain, native host and Chrome artifacts. Compare the extension ID and core connection after moving the extension folder. Compare the documented data inventory and network statement with the recorded synthetic run. Verify that all four uninstall targets are removed from the isolated environment, and preserve any existing installation and data.
 
