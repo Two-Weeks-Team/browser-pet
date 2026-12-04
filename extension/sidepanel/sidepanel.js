@@ -142,6 +142,71 @@ $("save-name").addEventListener("click", async () => {
   $("name-result").textContent = r && r.ok ? "저장했어요." : "저장하지 못했어요.";
 });
 
+const memoryErrors = {
+  capture_excluded: "이 페이지는 저장할 수 없어요.",
+  bad_query: "검색어를 확인해 주세요.",
+  memory_unavailable: "기억 저장소를 열 수 없어요.",
+  core_disconnected: "코어에 연결되어 있지 않아요.",
+  memory_timeout: "응답이 늦어지고 있어요. 다시 시도해 주세요.",
+};
+
+$("save-page").addEventListener("click", async () => {
+  const button = $("save-page");
+  const status = $("save-page-result");
+  button.disabled = true;
+  status.textContent = "저장하는 중이에요.";
+  try {
+    const { id: windowId } = await chrome.windows.getCurrent();
+    const reply = await chrome.runtime.sendMessage({ type: "save_page", windowId });
+    status.textContent = reply?.type === "memory_saved"
+      ? "이 페이지를 저장했어요."
+      : memoryErrors[reply?.code] || "페이지를 저장하지 못했어요.";
+  } catch (_) {
+    status.textContent = "페이지를 저장하지 못했어요.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("memory-search").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("memory-search-button");
+  if (button.disabled) return;
+  const query = $("memory-query").value.trim();
+  const list = $("memory-results");
+  const status = $("memory-search-result");
+  list.replaceChildren();
+  if (!query) {
+    status.textContent = memoryErrors.bad_query;
+    return;
+  }
+  button.disabled = true;
+  status.textContent = "검색하는 중이에요.";
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: "search_memory", query });
+    if (reply?.type !== "memory_results") {
+      status.textContent = memoryErrors[reply?.code] || "기억을 검색하지 못했어요.";
+      return;
+    }
+    const { links } = bubbleModel({ links: reply.results });
+    for (const link of links) {
+      const item = document.createElement("li");
+      const anchor = document.createElement("a");
+      anchor.href = link.url;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = link.title;
+      item.append(anchor);
+      list.append(item);
+    }
+    status.textContent = links.length ? `${links.length}개를 찾았어요.` : "검색 결과가 없어요.";
+  } catch (_) {
+    status.textContent = "기억을 검색하지 못했어요.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $("refresh").addEventListener("click", refreshLog);
 
 $("history-perm").addEventListener("click", async () => {

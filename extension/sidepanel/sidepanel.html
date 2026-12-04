@@ -30,6 +30,21 @@
   <p id="status" class="muted" role="status">연결 상태를 확인하는 중이에요.</p>
 
   <section>
+    <h2>기억</h2>
+    <button id="save-page" type="button">이 페이지 저장</button>
+    <output id="save-page-result" aria-live="polite"></output>
+    <form id="memory-search">
+      <label for="memory-query">기억 검색</label>
+      <div class="row">
+        <input id="memory-query" type="text" maxlength="500" autocomplete="off">
+        <button id="memory-search-button" type="submit">검색</button>
+      </div>
+    </form>
+    <output id="memory-search-result" aria-live="polite"></output>
+    <ul id="memory-results"></ul>
+  </section>
+
+  <section>
     <h2>이 프로필 이름</h2>
     <label for="profile-name">고양이가 이 프로필을 부를 이름이에요.</label>
     <div class="row">

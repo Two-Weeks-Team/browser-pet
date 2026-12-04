@@ -1,6 +1,6 @@
 // Content script: draws the cat companion in a closed shadow root and reports tab state.
 // Content scripts cannot use static imports, so the pure modules are loaded with import().
-// Page text and form values are never read; bubble text goes in with textContent only.
+// Page text is read on an explicit save request. Form input and editable regions are excluded.
 
 (async () => {
   if (globalThis.__mibCatLoaded) return;
@@ -197,8 +197,32 @@
     if (location.href !== lastUrl) reportTab(); // pushState navigation in single-page apps
   }, 1000);
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  function snapshotPage() {
+    const article = document.querySelector("main article, article, main, [role=main]") || document.body;
+    if (!article) return null;
+    const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+    const excluded = "form, input, textarea, select, button, [contenteditable], [role=textbox], " +
+      "[role=listbox], [hidden], [aria-hidden=true], script, style, noscript, template, nav, footer";
+    const parts = [];
+    let size = 0;
+    while (size < 64000 && walker.nextNode()) {
+      const node = walker.currentNode;
+      const parent = node.parentElement;
+      const text = node.data.trim();
+      if (!text || !parent || parent.closest(excluded) || !parent.checkVisibility({ visibilityProperty: true })) continue;
+      const part = text.slice(0, 64000 - size);
+      parts.push(part);
+      size += part.length + 1;
+    }
+    return { url: location.href, title: document.title.slice(0, 300), body: parts.join("\n") };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "capture_page") {
+      reply(snapshotPage());
+      return;
+    }
     if (gate.removed && msg.type !== "resync") return;
     if (msg.type === "resync") reportTab();
     else if (msg.type === "speak" || msg.type === "dot" || msg.type === "cat_state") dispatch(msg);

@@ -93,11 +93,24 @@ class Env:
         return page
 
 
-def spawn_core(h: Path, log: Path) -> subprocess.Popen:
+def spawn_core(h: Path, log: Path, *, memory_key: bytes | None = None) -> subprocess.Popen:
     env = dict(os.environ, MIB_HOME=str(h))
+    args = [sys.executable, "-m", "memex_in_browser.cli", "run"]
+    if memory_key is not None:
+        args.append("--memory-key-stdin")
     with open(log, "ab") as out:
-        return subprocess.Popen([sys.executable, "-m", "memex_in_browser.cli", "run"], env=env, stdout=out,
-                                stderr=out)
+        process = subprocess.Popen(
+            args, env=env, stdout=out, stderr=out,
+            stdin=subprocess.PIPE if memory_key is not None else subprocess.DEVNULL,
+        )
+    if memory_key is not None:
+        try:
+            with process.stdin:
+                process.stdin.write(memory_key)
+        except BaseException:
+            _stop_process(process)
+            raise
+    return process
 
 
 def wait_core_ready(h: Path) -> None:
@@ -110,9 +123,9 @@ def wait_core_ready(h: Path) -> None:
     assert wait(up, 10), "core did not start"
 
 
-def start_core(h: Path, log: Path) -> subprocess.Popen:
+def start_core(h: Path, log: Path, *, memory_key: bytes | None = None) -> subprocess.Popen:
     """Start a core and wait until it answers; a core that never answers is stopped, not left behind."""
-    p = spawn_core(h, log)
+    p = spawn_core(h, log, memory_key=memory_key)
     try:
         wait_core_ready(h)
     except BaseException:

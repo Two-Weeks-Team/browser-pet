@@ -97,7 +97,10 @@ async function onCoreMessage(msg) {
       if (Number.isInteger(msg.tab_id)) await toTab(msg.tab_id, msg);
       else await toAllTabs(msg);
       break;
-    case "log": {
+    case "log":
+    case "memory_saved":
+    case "memory_results":
+    case "memory_error": {
       const respond = pending.get(msg.req_id);
       if (respond) {
         pending.delete(msg.req_id);
@@ -174,6 +177,36 @@ async function openPanel(tabId) {
   }
 }
 
+function requestMemory(fields, respond) {
+  const req_id = `r${++reqSeq}`;
+  const timer = setTimeout(() => {
+    pending.delete(req_id);
+    respond({ type: "memory_error", code: "memory_timeout" });
+  }, 15000);
+  const finish = (reply) => {
+    clearTimeout(timer);
+    pending.delete(req_id);
+    respond(reply);
+  };
+  pending.set(req_id, finish);
+  if (!send({ ...fields, req_id })) finish({ type: "memory_error", code: "core_disconnected" });
+}
+
+async function saveActivePage(windowId, respond) {
+  try {
+    if (!Number.isInteger(windowId)) return respond({ type: "memory_error", code: "capture_excluded" });
+    const [tab] = await chrome.tabs.query({ active: true, windowId });
+    if (!Number.isInteger(tab?.id) || tab.incognito) {
+      return respond({ type: "memory_error", code: "capture_excluded" });
+    }
+    const snapshot = await chrome.tabs.sendMessage(tab.id, { type: "capture_page" }, { frameId: 0 });
+    if (!snapshot) return respond({ type: "memory_error", code: "capture_excluded" });
+    requestMemory({ ...snapshot, type: "save_page" }, respond);
+  } catch (_) {
+    respond({ type: "memory_error", code: "capture_excluded" });
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
   const tabId = sender.tab && sender.tab.id;
@@ -205,6 +238,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         chrome.storage.session.set({ [panelKey(sender.tab.windowId)]: logIds(msg.ids) }).catch(() => {});
       }
       openPanel(tabId).then(sendResponse, (e) => sendResponse({ ok: false, error: errorText(e) }));
+      return true;
+    case "save_page":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      saveActivePage(msg.windowId, sendResponse);
+      return true;
+    case "search_memory":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      requestMemory({ type: "search_memory", query: msg.query }, sendResponse);
       return true;
     case "get_log": {
       const req_id = `r${++reqSeq}`;

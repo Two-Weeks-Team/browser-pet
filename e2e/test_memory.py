@@ -1,0 +1,59 @@
+"""Save a synthetic Chrome page and open the result after the core restarts."""
+
+from playwright.sync_api import expect
+
+from conftest import connected, start_core, wait
+
+KEY = b"e" * 32
+URL = "https://memex-fixture.test/reading/lease/"
+PAGE = """<!doctype html>
+<meta charset="utf-8">
+<title>임대차를 읽는 합성 페이지</title>
+<main><h1>임대차 갱신</h1><p>기존 임대차 계약을 연장하는 절차를 설명합니다.</p>
+<form><input value="SYNTHETICFORMSECRET"></form>
+<div contenteditable>SYNTHETICEDITABLESECRET</div></main>"""
+
+
+def restart_memory_core(env):
+    env.core.terminate()
+    env.core.wait(5)
+    env.core = start_core(env.h, env.core_log, memory_key=KEY)
+    assert wait(lambda: connected(env) == set(env.profile_ids.values()), 25)
+
+
+def test_saved_page_can_be_found_and_opened_after_core_restart(env):
+    restart_memory_core(env)
+    ctx = env.contexts["A"]
+    route = lambda request: request.fulfill(content_type="text/html; charset=utf-8", body=PAGE)
+    ctx.route(URL, route)
+    page = ctx.new_page()
+    panel = ctx.new_page()
+    try:
+        page.goto(URL)
+        panel.goto(f"chrome-extension://{env.ext_id}/sidepanel/sidepanel.html")
+        expect(panel.locator("#status")).to_contain_text("코어에 연결")
+        page.bring_to_front()
+        panel.locator("#save-page").evaluate("(button) => button.click()", timeout=3000)
+        expect(panel.locator("#save-page-result")).to_have_text("이 페이지를 저장했어요.")
+        restart_memory_core(env)
+
+        query = panel.locator("#memory-query")
+        query.fill("SYNTHETICEDITABLESECRET")
+        query.press("Enter")
+        expect(panel.locator("#memory-search-result")).to_have_text("검색 결과가 없어요.")
+        query.fill("임대차")
+        query.press("Enter")
+        source = panel.get_by_role("link", name="임대차를 읽는 합성 페이지")
+        expect(source).to_have_attribute("href", URL)
+        with ctx.expect_page() as opened:
+            source.click()
+        original = opened.value
+        try:
+            original.wait_for_url(URL)
+            expect(original.get_by_role("heading", name="임대차 갱신")).to_be_visible()
+        finally:
+            original.close()
+    finally:
+        panel.close()
+        page.close()
+        ctx.unroute(URL, route)
