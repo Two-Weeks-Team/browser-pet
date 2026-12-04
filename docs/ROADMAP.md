@@ -122,7 +122,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 ## M2b Memory: wiki, feed record, dashboard — 0.3.0
 
-**Scope.** Topic grouping, wiki writing with a source-link check, YouTube impression and click recording, the four dashboard views (topic flow, wiki topics, YouTube comparison, share by profile), and the Wiki updated and Feed result rules. The wiki model is a local open-weight model downloaded and run by the app; connecting to a local runtime you already have (Ollama, LM Studio) on localhost is an option. There is no automatic fallback to an external API.
+**Scope.** Topic grouping, wiki writing with a source-link check, YouTube impression and click recording, video topics and source categories for visits from search results, the four dashboard views (topic flow, wiki topics, YouTube comparison, share by profile), and the Wiki updated and Feed result rules. The wiki model is a local open-weight model downloaded and run by the app; connecting to a local runtime you already have (Ollama, LM Studio) on localhost is an option. There is no automatic fallback to an external API.
 
 **Exit criteria**
 

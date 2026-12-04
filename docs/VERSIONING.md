@@ -62,7 +62,7 @@ These change independently of the app version and are checked at runtime:
 4. A GitHub release is created from the tag. Its notes are the changelog section for that version, plus the exit-criteria evidence summary.
 5. The GitHub milestone is closed.
 
-Patch releases follow the same steps from a `fix/` pull request.
+A patch release follows steps 1–4 with a `fix/` pull request. Close its milestone only if it has a dedicated patch-release milestone. Stage milestones close when their own exit criteria and release steps are complete.
 
 ## Changelog
 

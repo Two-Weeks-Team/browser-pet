@@ -6,7 +6,7 @@ Memex in Browser is a Chrome extension and a Mac app. A small cat in the corner 
 
 1. **Find pages again.** Ask by meaning ("the article about lease contract clauses I read last week") and get the page back, whichever Chrome profile you read it in. Korean and English queries can find pages in either language.
 2. **A wiki about you.** Pages you spent time on are grouped by topic and written up as Markdown documents. Every sentence links to the page it came from. New pages update the documents.
-3. **A record of your YouTube feed.** What the home feed and the recommendation lists showed you, and which of those you clicked. After a week, a dashboard compares "topics YouTube showed often", "topics it showed but you rarely clicked" and "topics you searched for yourself".
+3. **A record of your YouTube feed.** What the home feed and the recommendation lists showed you, and which of those you clicked. After a week, a dashboard compares topics from feed impressions and recommendation clicks with topics from videos you opened from YouTube search results.
 
 The record is more than page text. It also covers what you clicked, which parts of a page you looked at and for how long, the images that were on screen, and what kind of page it was ([what is recorded](#what-is-recorded)).
 
@@ -46,6 +46,7 @@ Our first memory is the decision to [store the project's decisions now](decision
 | Regions | The page split into regions (body paragraphs, headings, images, video, comments, recommendation lists, ads): time each region was on screen, how far you scrolled, text you selected or copied | Mouse movement, screen recording | "The part you read" excerpts in results, telling finished reads from skimmed ones |
 | Images | Photos, thumbnails and charts visible for 2 seconds or more: a 256 px thumbnail cut from what was on screen (encrypted), an image embedding, alt text, source URL | Icons, ads, tracking pixels, images on excluded sites | Finding images by description ("the photo of a red chair"), images in wiki topics |
 | Page features | Page type (article, product, video, document, search results, forum), what the page states about itself (Open Graph, schema.org: product name, price, author, date, rating), how you arrived (search, link, recommendation, typed, revisit), share read | Account details, cookies | Dashboard filters ("time on product pages", "price ranges you look at"), topic grouping |
+| YouTube feed | Video impressions, recommendation clicks, and topics from videos opened from search results | Raw search terms, including terms in search-result titles and URLs | Comparing recommendations with topics explored through direct search |
 
 Banking, finance, health, private windows, `chrome://`, `file://` and private network addresses are excluded by default, and you can add your own domains and URL patterns. Pages containing secrets (API keys, tokens, private keys) are not stored. The same rules apply to clicks, regions, images and features. Filters can miss things, so the database is also encrypted and you can delete by page, domain, period or profile.
 

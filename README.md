@@ -10,10 +10,10 @@ A personal memory of what you read in Chrome, stored on your Mac. A small cat in
 
 - **Find pages again by meaning**, across all your Chrome profiles, in Korean and English.
 - **Write a wiki about you** from the pages you spent time on, with a source link on every sentence.
-- **Record your YouTube feed**: what it showed you, what you clicked, and what you searched for yourself, compared on a dashboard after a week.
+- **Record your YouTube feed**: after a week, compare topics from feed impressions, recommendations you clicked, and videos you opened from search results. Memex stores the source category and video topic.
 - **Speak only with evidence**: "You read this page 5 days ago in your 'Work' profile, for 12 minutes." No praise, no tips, no small talk.
 
-Besides page text, it records clicks, which parts of a page were on screen and for how long, images you saw, and page features such as page type and price. It does not record what you type, your mouse movement or your screen. The full list is in [what is recorded](docs/VISION.md#what-is-recorded).
+Besides page text, it records clicks, which parts of a page were on screen and for how long, images you saw, and page features such as page type and price. Typed text, including raw YouTube search terms, mouse movement and screen recordings are excluded. The full list is in [what is recorded](docs/VISION.md#what-is-recorded).
 
 ## How it is built
 
