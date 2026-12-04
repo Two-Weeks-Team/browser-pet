@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from io import BytesIO
 from pathlib import Path
 
 DIMENSIONS = 256
+MODEL_REVISION = "7505ef2f8ddef45efef6d060865f27989b3c9cec"
+_MODEL_HASHES = {
+    "config.json": "35e55812554bf172f9321f5c6a25d58810432db9eeeb38094723a04e8d3dd9af",
+    "tokenizer.json": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+    "tokenizer_config.json": "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874",
+    "model.safetensors": "6b7e97f9687ad422ab3625a1cdf6002892187d7dd04d01b2a09253fa1e5d4cfd",
+}
 
 
 class LocalEmbedder:
     def __init__(self, model_path: Path) -> None:
-        if not (model_path / "model.safetensors").is_file() or not (model_path / "tokenizer.json").is_file():
-            raise FileNotFoundError("local embedding model is incomplete")
+        for name, expected in _MODEL_HASHES.items():
+            with (model_path / name).open("rb") as asset:
+                actual = hashlib.file_digest(asset, "sha256").hexdigest()
+            if actual != expected:
+                raise ValueError(f"local embedding asset checksum mismatch: {name}")
         # Imports and model setup happen here so a keyword-only core does not load MLX.
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"

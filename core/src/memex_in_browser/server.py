@@ -255,6 +255,7 @@ class Core:
             "soul_error": self.soul_error, "protocol": PROTOCOL, "version": __version__,
             "memory_available": self.memory is not None,
             "embedding_pending": self.memory.pending_embedding_count() if self.memory is not None else None,
+            "embedding_failed": self.memory.failed_embedding_count() if self.memory is not None else None,
         }
 
     # candidates
@@ -492,7 +493,9 @@ class Core:
                 (previous.page_id,),
             ))
             return
-        related = memory.related_pages(tab.key, self.clock() - timedelta(days=30))
+        if self.meaning is None:
+            return
+        related = await self.meaning.related(tab.key, self.clock() - timedelta(days=30))
         if related is not None:
             current_id, hits = related
             await self.process(Candidate(

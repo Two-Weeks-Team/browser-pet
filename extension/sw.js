@@ -218,7 +218,12 @@ async function importHistory() {
   const pages = [];
   for (const item of items) {
     if (typeof item.url !== "string" || item.url.length > 4096) continue;
-    const url = new URL(item.url);
+    let url;
+    try {
+      url = new URL(item.url);
+    } catch (_) {
+      continue;
+    }
     if (!["http:", "https:"].includes(url.protocol) || hiddenSites.includes(url.origin)) continue;
     pages.push({ url: item.url, title: (item.title || "").slice(0, 300) });
   }

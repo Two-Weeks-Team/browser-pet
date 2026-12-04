@@ -57,7 +57,7 @@ final class AppModel: ObservableObject {
             let st = try await client.status()
             line = StatusLine.text(for: st)
             soulError = StatusLine.error(for: st)
-            memoryError = st.memoryAvailable == false ? "기억 저장소를 열 수 없어요. 키체인을 확인해 주세요." : nil
+            memoryError = st.memoryAvailable == false ? "기억 저장소를 열 수 없어요. 키체인을 확인한 뒤 앱을 다시 열어 주세요." : nil
             reachable = true
         } catch {
             reachable = false

@@ -23,6 +23,8 @@ DEFAULT_EXCLUDED_DOMAINS = (
     "nhis.or.kr", "1339.or.kr",
 )
 _SEARCH_KEYS = {"q", "query", "search_query", "keyword", "keywords", "wd"}
+_PRIVATE_QUERY_KEYS = {"token", "access_token", "auth_token", "id_token", "api_key", "apikey",
+                       "session", "session_id", "sessionid", "signature", "password"}
 _SEARCH_SEGMENTS = {"search", "search.php", "search.cgi", "search.aspx", "results"}
 _SECRET = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
@@ -59,9 +61,13 @@ def _allowed_url(url: str) -> bool:
             return False
     if any(host == domain or host.endswith("." + domain) for domain in DEFAULT_EXCLUDED_DOMAINS):
         return False
-    if any(key.lower() in _SEARCH_KEYS for key, _ in parse_qsl(parts.query)):
+    fragment_path, _, fragment_query = unquote(parts.fragment).partition("?")
+    queries = (parts.query, fragment_query or fragment_path)
+    if any(key.lower() in _SEARCH_KEYS or key.lower() in _PRIVATE_QUERY_KEYS
+           for query in queries for key, _ in parse_qsl(query)):
         return False
-    return not _SEARCH_SEGMENTS.intersection(unquote(parts.path).lower().split("/"))
+    segments = unquote(parts.path).lower().split("/") + fragment_path.lower().split("/")
+    return not _SEARCH_SEGMENTS.intersection(segments)
 
 
 def capture_history(url: str, title: str) -> CapturedPage | None:

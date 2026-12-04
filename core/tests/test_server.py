@@ -828,6 +828,9 @@ async def test_extension_saves_a_page_and_finds_it_after_core_restart(tmp_home):
 @pytest.mark.parametrize(("url", "body"), [
     ("http://127.0.0.1:8765/private", "private address"),
     ("https://www.youtube.com/results?search_query=hiddenfixture", "search term"),
+    ("https://example.test/index#q=hiddenfixture", "search fragment"),
+    ("https://example.test/i#/results?q=hiddenfixture", "search route"),
+    ("https://example.test/page?access_token=fake-test", "credential in URL"),
     ("https://example.test/page", "-----BEGIN PRIVATE KEY----- fixture"),
     ("https://example.test/page", "AKIA" + "A" * 16),
     ("https://example.test/page", "ghp_" + "a" * 30),

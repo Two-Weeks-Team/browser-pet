@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 from sqlcipher3 import dbapi2
 
+from memex_in_browser.capture import CapturedPage
 from memex_in_browser.memory import MemoryStore, _SCHEMA
 
 
@@ -94,7 +95,7 @@ def test_stale_embedding_cannot_replace_edited_content(tmp_path):
     store.close()
 
 
-def test_encrypted_v1_store_migrates_and_retains_an_encrypted_backup(tmp_path):
+def test_encrypted_v1_migration_uses_only_a_temporary_encrypted_backup(tmp_path, monkeypatch):
     path = tmp_path / "memory.sqlite3"
     with dbapi2.connect(str(path)) as old:
         old.execute(f"""PRAGMA key = "x'{KEY.hex()}'" """)
@@ -102,19 +103,24 @@ def test_encrypted_v1_store_migrates_and_retains_an_encrypted_backup(tmp_path):
         old.execute("INSERT INTO pages (url, title, body) VALUES (?, ?, ?)", (URL, "임대차", TOKEN))
     old.close()
 
+    original = MemoryStore._backup_before_migration
+
+    def inspect_backup(self, source, backup, staging):
+        original(self, source, backup, staging)
+        assert backup.stat().st_mode & 0o777 == 0o600
+        assert TOKEN.encode() not in backup.read_bytes()
+        with dbapi2.connect(str(backup)) as old:
+            old.execute(f"""PRAGMA key = "x'{KEY.hex()}'" """)
+            assert old.execute("PRAGMA user_version").fetchone() == (1,)
+            assert old.execute("SELECT body FROM pages").fetchone() == (TOKEN,)
+        old.close()
+
+    monkeypatch.setattr(MemoryStore, "_backup_before_migration", inspect_backup)
     migrated = MemoryStore(path, KEY)
     assert [row.url for row in migrated.search_keywords(TOKEN)] == [URL]
     assert migrated.pending_embedding_count() == 1
     migrated.close()
-
-    backup = tmp_path / "memory.sqlite3.v1.backup"
-    assert backup.stat().st_mode & 0o777 == 0o600
-    assert TOKEN.encode() not in backup.read_bytes()
-    with dbapi2.connect(str(backup)) as old:
-        old.execute(f"""PRAGMA key = "x'{KEY.hex()}'" """)
-        assert old.execute("PRAGMA user_version").fetchone() == (1,)
-        assert old.execute("SELECT body FROM pages").fetchone() == (TOKEN,)
-    old.close()
+    assert list(tmp_path.glob("*.migration*")) == []
 
 
 def test_related_pages_use_only_other_recent_saved_readings(tmp_path):
@@ -165,4 +171,20 @@ def test_two_readings_of_one_page_accumulate_and_delete_together(tmp_path):
     assert [hit.id for hit in reopened.search_keywords(TOKEN)] == [identifier]
     assert reopened.delete_page(identifier, url=URL)
     assert reopened._db.execute("SELECT count(*) FROM page_visits").fetchone() == (0,)
+    reopened.close()
+
+
+def test_history_import_cannot_restore_deleted_canonical_page(tmp_path):
+    path = tmp_path / "memory.sqlite3"
+    original = MemoryStore(path, KEY)
+    identifier = original.save_page(URL, "임대차", TOKEN, "a")
+    assert original.delete_page(identifier, url=URL)
+    original.close()
+
+    reopened = MemoryStore(path, KEY)
+    variant = CapturedPage(URL + "?utm_source=fixture", "임대차", "")
+    assert reopened.import_history([variant], "b") == 0
+    assert reopened.search_keywords("임대차") == []
+    reopened.save_page(URL, "임대차", "다시 저장함", "b")
+    assert len(reopened.search_keywords("임대차")) == 1
     reopened.close()

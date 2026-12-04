@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import os
 import re
 import shutil
 import struct
-import tempfile
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,11 +18,11 @@ import numpy as np
 from sqlcipher3 import dbapi2
 
 from .capture import CapturedImage, CapturedPage
-from .embeddings import DIMENSIONS
+from .embeddings import DIMENSIONS, MODEL_REVISION
 from .rules import normalize_url
 from .store import SPEECH_SCHEMA, Store
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _VECTOR = struct.Struct(f"<{DIMENSIONS}f")
 _SEARCH_BATCH = 4096
 _MEANING_LIMIT = 5
@@ -37,6 +38,17 @@ WHEN old.title IS NOT new.title OR old.body IS NOT new.body BEGIN
     VALUES ('delete', old.id, old.title, old.body);
     INSERT INTO pages_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
 END;
+"""
+
+_V6_SCHEMA = """
+CREATE TABLE deleted_pages (url_digest BLOB PRIMARY KEY NOT NULL);
+CREATE TABLE embedding_model (revision TEXT NOT NULL, dimensions INTEGER NOT NULL);
+ALTER TABLE pages ADD COLUMN embedding_failed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE page_images ADD COLUMN embedding_failed INTEGER NOT NULL DEFAULT 0;
+DROP INDEX pages_pending_embedding;
+DROP INDEX page_images_pending;
+CREATE INDEX pages_pending_embedding ON pages(id) WHERE embedding IS NULL AND embedding_failed=0;
+CREATE INDEX page_images_pending ON page_images(id) WHERE embedding IS NULL AND embedding_failed=0;
 """
 
 _V5_SCHEMA = SPEECH_SCHEMA + """
@@ -150,6 +162,7 @@ class MemoryStore:
         if len(key) != 32:
             raise ValueError("the memory key must be 32 bytes")
         new = not path.exists()
+        self._path, self._key = path, key
         self._db = dbapi2.connect(str(path))
         try:
             self._db.execute(f"""PRAGMA key = "x'{key.hex()}'" """)
@@ -162,11 +175,14 @@ class MemoryStore:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA temp_store=MEMORY")
             self._db.execute("PRAGMA secure_delete=ON")
+            backup = path.with_name(f"{path.name}.migration")
+            staging = path.with_name(f"{path.name}.migration-copy")
+            staging.unlink(missing_ok=True)
             if 0 < version < SCHEMA_VERSION:
-                self._backup_before_migration(path, version)
+                self._backup_before_migration(path, backup, staging)
             if version < SCHEMA_VERSION:
                 changes = "".join(
-                    schema for step, schema in enumerate((_SCHEMA, _V2_SCHEMA, _V3_SCHEMA, _V4_SCHEMA, _V5_SCHEMA), 1)
+                    schema for step, schema in enumerate((_SCHEMA, _V2_SCHEMA, _V3_SCHEMA, _V4_SCHEMA, _V5_SCHEMA, _V6_SCHEMA), 1)
                     if version < step
                 )
                 self._db.executescript("BEGIN IMMEDIATE;" + changes)
@@ -177,6 +193,11 @@ class MemoryStore:
                 )
                 self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 self._db.commit()
+            if backup.exists():
+                if self._db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("post-migration memory integrity check failed")
+                backup.unlink()
+            self._prepare_model()
         except BaseException:
             self._db.close()
             raise
@@ -186,20 +207,35 @@ class MemoryStore:
         store.import_legacy(legacy)
         return store
 
-    def _backup_before_migration(self, path: Path, version: int) -> None:
-        # The core owns the data-folder lock. Fold the encrypted WAL into the
-        # main file before copying its encrypted bytes.
+    def _backup_before_migration(self, path: Path, backup: Path, staging: Path) -> None:
+        # The data-folder lock excludes other writers. The recovery copy is encrypted
+        # and removed only after a successful integrity check.
         busy, _, _ = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if busy:
             raise RuntimeError("could not checkpoint memory before migration")
-        backup = path.with_name(f"{path.name}.v{version}.backup")
         if backup.exists():
             return
-        with tempfile.NamedTemporaryFile(dir=path.parent) as temporary, path.open("rb") as source:
+        descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as temporary, path.open("rb") as source:
             shutil.copyfileobj(source, temporary)
             temporary.flush()
             os.fsync(temporary.fileno())
-            os.link(temporary.name, backup)
+        os.rename(staging, backup)
+
+    def _prepare_model(self) -> None:
+        signature = (MODEL_REVISION, DIMENSIONS)
+        previous = self._db.execute("SELECT revision, dimensions FROM embedding_model").fetchone()
+        if previous == signature:
+            return
+        with self._db:
+            if previous is not None:
+                self._db.execute("UPDATE pages SET embedding=NULL, embedding_failed=0")
+                self._db.execute("UPDATE page_images SET embedding=NULL, embedding_failed=0")
+                self._db.execute("DELETE FROM embedding_model")
+            self._db.execute("INSERT INTO embedding_model VALUES (?, ?)", signature)
+
+    def _deleted_digest(self, key: str) -> bytes:
+        return hmac.digest(self._key, b"memex-deleted-page:" + key.encode(), "sha256")
 
     def close(self) -> None:
         self._db.close()
@@ -211,11 +247,12 @@ class MemoryStore:
     ) -> int:
         with self._db:
             key = normalize_url(url)
+            self._db.execute("DELETE FROM deleted_pages WHERE url_digest=?", (self._deleted_digest(key),))
             existing = self._find_canonical(key)
             original_url = existing[1] if existing is not None else url
             (page_id,) = self._db.execute(
                 "INSERT INTO pages (url, title, body, page_key) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (url) DO UPDATE SET title=excluded.title, body=excluded.body, "
+                "ON CONFLICT (url) DO UPDATE SET title=excluded.title, body=excluded.body, embedding_failed=0, "
                 "embedding=CASE WHEN pages.title=excluded.title AND pages.body=excluded.body "
                 "THEN pages.embedding END "
                 "RETURNING id",
@@ -231,6 +268,7 @@ class MemoryStore:
                 self._db.executemany(
                     "INSERT INTO page_images (page_id, url, alt, thumbnail) VALUES (?, ?, ?, ?) "
                     "ON CONFLICT (page_id, url) DO UPDATE SET alt=excluded.alt, thumbnail=excluded.thumbnail, "
+                    "embedding_failed=0, "
                     "embedding=CASE WHEN page_images.thumbnail=excluded.thumbnail THEN page_images.embedding END",
                     [(page_id, image.url, image.alt, image.thumbnail) for image in images],
                 )
@@ -251,6 +289,10 @@ class MemoryStore:
         with self._db:
             for page in pages:
                 key = normalize_url(page.url)
+                if self._db.execute(
+                    "SELECT 1 FROM deleted_pages WHERE url_digest=?", (self._deleted_digest(key),)
+                ).fetchone():
+                    continue
                 row = self._find_canonical(key)
                 if row is None:
                     row = self._db.execute(
@@ -277,13 +319,19 @@ class MemoryStore:
 
     def pending_embedding_count(self) -> int:
         return self._db.execute(
-            "SELECT (SELECT count(*) FROM pages WHERE embedding IS NULL) "
-            "+ (SELECT count(*) FROM page_images WHERE embedding IS NULL)"
+            "SELECT (SELECT count(*) FROM pages WHERE embedding IS NULL AND embedding_failed=0) "
+            "+ (SELECT count(*) FROM page_images WHERE embedding IS NULL AND embedding_failed=0)"
+        ).fetchone()[0]
+
+    def failed_embedding_count(self) -> int:
+        return self._db.execute(
+            "SELECT (SELECT count(*) FROM pages WHERE embedding_failed=1) "
+            "+ (SELECT count(*) FROM page_images WHERE embedding_failed=1)"
         ).fetchone()[0]
 
     def next_embedding(self) -> PendingEmbedding | None:
         row = self._db.execute(
-            "SELECT id, title, body FROM pages WHERE embedding IS NULL ORDER BY id LIMIT 1"
+            "SELECT id, title, body FROM pages WHERE embedding IS NULL AND embedding_failed=0 ORDER BY id LIMIT 1"
         ).fetchone()
         return None if row is None else PendingEmbedding(*row)
 
@@ -294,9 +342,16 @@ class MemoryStore:
                 (_VECTOR.pack(*vector), page.id, page.title, page.body),
             )
 
+    def fail_embedding(self, page: PendingEmbedding) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE pages SET embedding_failed=1 WHERE id=? AND title=? AND body=?",
+                (page.id, page.title, page.body),
+            )
+
     def next_image(self) -> PendingImage | None:
         row = self._db.execute(
-            "SELECT id, thumbnail FROM page_images WHERE embedding IS NULL ORDER BY id LIMIT 1"
+            "SELECT id, thumbnail FROM page_images WHERE embedding IS NULL AND embedding_failed=0 ORDER BY id LIMIT 1"
         ).fetchone()
         return None if row is None else PendingImage(*row)
 
@@ -305,6 +360,12 @@ class MemoryStore:
             self._db.execute(
                 "UPDATE page_images SET embedding=? WHERE id=? AND thumbnail=?",
                 (_VECTOR.pack(*vector), image.id, image.thumbnail),
+            )
+
+    def fail_image_embedding(self, image: PendingImage) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE page_images SET embedding_failed=1 WHERE id=? AND thumbnail=?", (image.id, image.thumbnail),
             )
 
     def _best_ids(self, cursor, vector: list[float], *, minimum: float = -1.001) -> list[int]:
@@ -322,13 +383,31 @@ class MemoryStore:
 
         return [identifier for _, identifier in best]
 
-    def search_meaning(self, vector: list[float]) -> list[MemoryHit]:
-        rows = self._db.execute("SELECT id, embedding FROM pages WHERE embedding IS NOT NULL")
-        return self._page_hits(self._best_ids(rows, vector))
+    def _read_connection(self) -> dbapi2.Connection:
+        db = dbapi2.connect(self._path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            db.execute(f"""PRAGMA key = "x'{self._key.hex()}'" """)
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("BEGIN")
+        except BaseException:
+            db.close()
+            raise
+        return db
 
-    def _page_hits(self, identifiers: list[int]) -> list[MemoryHit]:
+    def read_search(self, vector: list[float], images: bool) -> list[MemoryHit]:
+        with closing(self._read_connection()) as db:
+            if images:
+                return list(self.search_images(vector, db=db))
+            return self.search_meaning(vector, db=db)
+
+    def search_meaning(self, vector: list[float], *, db: dbapi2.Connection | None = None) -> list[MemoryHit]:
+        db = self._db if db is None else db
+        rows = db.execute("SELECT id, embedding FROM pages WHERE embedding IS NOT NULL")
+        return self._page_hits(db, self._best_ids(rows, vector))
+
+    def _page_hits(self, db: dbapi2.Connection, identifiers: list[int]) -> list[MemoryHit]:
         return [
-            MemoryHit(*self._db.execute("SELECT id, url, title FROM pages WHERE id=?", (identifier,)).fetchone())
+            MemoryHit(*db.execute("SELECT id, url, title FROM pages WHERE id=?", (identifier,)).fetchone())
             for identifier in identifiers
         ]
 
@@ -344,20 +423,32 @@ class MemoryStore:
         ).fetchone()
         return None if row is None else PreviousReading(*row)
 
-    def related_pages(self, key: str, since: datetime) -> tuple[int, list[MemoryHit]] | None:
-        source = self._db.execute(
+    def has_vector_for(self, page_key: str) -> bool:
+        return self._db.execute(
+            "SELECT 1 FROM pages WHERE page_key=? AND embedding IS NOT NULL LIMIT 1", (page_key,),
+        ).fetchone() is not None
+
+    def read_related(self, key: str, since: datetime) -> tuple[int, list[MemoryHit]] | None:
+        with closing(self._read_connection()) as db:
+            return self.related_pages(key, since, db=db)
+
+    def related_pages(
+        self, key: str, since: datetime, *, db: dbapi2.Connection | None = None,
+    ) -> tuple[int, list[MemoryHit]] | None:
+        db = self._db if db is None else db
+        source = db.execute(
             "SELECT id, embedding FROM pages WHERE page_key=? AND embedding IS NOT NULL ORDER BY id DESC LIMIT 1",
             (key,),
         ).fetchone()
         if source is None:
             return None
         identifier, encoded = source
-        recent = self._db.execute(
+        recent = db.execute(
             "SELECT id, embedding FROM pages WHERE page_key<>? AND embedding IS NOT NULL "
             "AND EXISTS (SELECT 1 FROM page_visits WHERE page_id=pages.id AND recorded_at>=?)",
             (key, since.isoformat()),
         )
-        hits = self._page_hits(self._best_ids(recent, list(_VECTOR.unpack(encoded)), minimum=0.65))
+        hits = self._page_hits(db, self._best_ids(recent, list(_VECTOR.unpack(encoded)), minimum=0.65))
         return (identifier, hits) if hits else None
 
     def contains_pages(self, identifiers: tuple[int, ...]) -> bool:
@@ -366,11 +457,18 @@ class MemoryStore:
             for identifier in identifiers
         )
 
-    def search_images(self, vector: list[float]) -> list[ImageHit]:
-        rows = self._db.execute("SELECT id, embedding FROM page_images WHERE embedding IS NOT NULL")
+    def keep_current_hits(self, results: list[MemoryHit]) -> list[MemoryHit]:
+        return [
+            hit for hit in results
+            if self._db.execute("SELECT 1 FROM pages WHERE id=? AND url=?", (hit.id, hit.url)).fetchone()
+        ]
+
+    def search_images(self, vector: list[float], *, db: dbapi2.Connection | None = None) -> list[ImageHit]:
+        db = self._db if db is None else db
+        rows = db.execute("SELECT id, embedding FROM page_images WHERE embedding IS NOT NULL")
         results = []
         for identifier in self._best_ids(rows, vector):
-            page_id, url, title, alt, thumbnail = self._db.execute(
+            page_id, url, title, alt, thumbnail = db.execute(
                 "SELECT pages.id, pages.url, pages.title, page_images.alt, page_images.thumbnail "
                 "FROM page_images JOIN pages ON page_images.page_id=pages.id WHERE page_images.id=?",
                 (identifier,),
@@ -380,5 +478,10 @@ class MemoryStore:
 
     def delete_page(self, identifier: int, *, url: str) -> bool:
         with self._db:
-            cursor = self._db.execute("DELETE FROM pages WHERE id=? AND url=?", (identifier, url))
-        return cursor.rowcount == 1
+            row = self._db.execute("SELECT page_key FROM pages WHERE id=? AND url=?", (identifier, url)).fetchone()
+            if row is None:
+                return False
+            (key,) = row
+            self._db.execute("INSERT OR IGNORE INTO deleted_pages VALUES (?)", (self._deleted_digest(key),))
+            self._db.execute("DELETE FROM pages WHERE page_key=?", (key,))
+        return True

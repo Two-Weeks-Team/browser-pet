@@ -145,7 +145,7 @@ $("save-name").addEventListener("click", async () => {
 const memoryErrors = {
   capture_excluded: "이 페이지는 저장할 수 없어요.",
   bad_query: "검색어를 확인해 주세요.",
-  memory_unavailable: "기억 저장소를 열 수 없어요. Mac 앱과 키체인 상태를 확인해 주세요.",
+  memory_unavailable: "기억 저장소를 열 수 없어요. 키체인을 확인한 뒤 Mac 앱을 다시 열어 주세요.",
   meaning_unavailable: "이 Mac의 의미 검색 모델을 열 수 없어요. 설치 상태를 확인해 주세요.",
   meaning_indexing: "저장한 기억을 색인하고 있어요. 잠시 후 다시 검색해 주세요.",
   core_disconnected: "코어에 연결되어 있지 않아요.",
