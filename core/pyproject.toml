@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "memex-in-browser"
-version = "0.1.0"
+version = "0.2.0"
 description = "Memex in Browser core: soul, speech arbiter, speech log and native messaging relay"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"

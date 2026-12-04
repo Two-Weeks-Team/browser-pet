@@ -9,7 +9,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - Vision, roadmap with stage exit criteria, and versioning plan.
 - First stored project decision, project status and the planned shared project and family memory stages.
 
-## [0.1.0] - not released yet
+## [0.2.0] - 2026-12-04
+
+- Save and reopen pages across Chrome profiles. Search in Korean or English by keyword, meaning or image description.
+- Store page content, thumbnails, search data and new speech records in one local database encrypted with a Keychain-backed key.
+- Import eligible Chrome history URLs and titles after granting permission. Delete saved pages and their search data from the side panel.
+- Use saved readings as evidence for revisit and related-page speech.
+- Check ownership once while restoring interrupted native-host installs.
+
+## [0.1.0] - 2026-12-04
 
 M1 "Soul": the cat, the core on this Mac and the speech rules in `soul.md`. The exit-criteria evidence is in [docs/M1_ACCEPTANCE.md](docs/M1_ACCEPTANCE.md).
 
