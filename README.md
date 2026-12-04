@@ -4,7 +4,7 @@
 
 A personal memory of what you read in Chrome, stored on your Mac. A small cat in the corner of the page tells you when that memory is relevant. Later stages let people and their AI collaborators save selected records in [one shared memory](docs/VISION.md#one-memory-for-the-memex-family).
 
-> **Status: pre-alpha.** [M1 Soul](docs/ROADMAP.md#m1-soul--010) is in review. See the [M1 acceptance record](docs/M1_ACCEPTANCE.md). The first installable release is planned for M2c.
+> **Status: pre-alpha.** [M1 Soul](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0) has shipped. M2a memory is in development. See the [M1 acceptance record](docs/M1_ACCEPTANCE.md). The first installable release is planned for M2c.
 
 ## What it will do
 
@@ -18,7 +18,7 @@ Besides page text, it records clicks, which parts of a page were on screen and f
 ## How it is built
 
 - A **Chrome extension** draws the cat and captures pages.
-- A **Mac app** stores everything and runs the embedding model ([EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) on MLX), the vector index ([Qdrant Edge](https://qdrant.tech/documentation/edge/)) and the keyword index (SQLite FTS5) in its own process. There is no server to install and no TCP port.
+- A **Mac app** runs [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) with MLX. Captured pages, the FTS5 keyword index, and embeddings share one SQLCipher database. The core searches vectors in memory and accepts connections over a Unix socket.
 - The personal memory pipeline runs on the Mac. Later stages add optional AI access through MCP and sharing of selected records. Transfers to external AIs and other members require explicit approval.
 
 Requirements: an Apple Silicon Mac with 16 GB of memory or more, and Google Chrome.

@@ -145,7 +145,9 @@ $("save-name").addEventListener("click", async () => {
 const memoryErrors = {
   capture_excluded: "이 페이지는 저장할 수 없어요.",
   bad_query: "검색어를 확인해 주세요.",
-  memory_unavailable: "기억 저장소를 열 수 없어요.",
+  memory_unavailable: "기억 저장소를 열 수 없어요. Mac 앱과 키체인 상태를 확인해 주세요.",
+  meaning_unavailable: "이 Mac의 의미 검색 모델을 열 수 없어요. 설치 상태를 확인해 주세요.",
+  meaning_indexing: "저장한 기억을 색인하고 있어요. 잠시 후 다시 검색해 주세요.",
   core_disconnected: "코어에 연결되어 있지 않아요.",
   memory_timeout: "응답이 늦어지고 있어요. 다시 시도해 주세요.",
 };
@@ -168,6 +170,27 @@ $("save-page").addEventListener("click", async () => {
   }
 });
 
+async function deleteMemory(result, item, button) {
+  if (!window.confirm("이 기억을 모든 Chrome 프로필의 검색에서 삭제할까요?")) return;
+  button.disabled = true;
+  const status = $("memory-search-result");
+  try {
+    const reply = await chrome.runtime.sendMessage({
+      type: "delete_memory", page_id: result.id, url: result.url,
+    });
+    if (reply?.type === "memory_deleted") {
+      item.remove();
+      status.textContent = "기억을 삭제했어요.";
+    } else {
+      status.textContent = memoryErrors[reply?.code] || "기억을 삭제하지 못했어요.";
+    }
+  } catch (_) {
+    status.textContent = "기억을 삭제하지 못했어요.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
 $("memory-search").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("memory-search-button");
@@ -183,23 +206,30 @@ $("memory-search").addEventListener("submit", async (event) => {
   button.disabled = true;
   status.textContent = "검색하는 중이에요.";
   try {
-    const reply = await chrome.runtime.sendMessage({ type: "search_memory", query });
+    const mode = $("memory-mode").value;
+    const reply = await chrome.runtime.sendMessage({ type: "search_memory", query, mode });
     if (reply?.type !== "memory_results") {
       status.textContent = memoryErrors[reply?.code] || "기억을 검색하지 못했어요.";
       return;
     }
-    const { links } = bubbleModel({ links: reply.results });
-    for (const link of links) {
+    for (const result of reply.results) {
+      const { links: [link] } = bubbleModel({ links: [result] });
+      if (!link) continue;
       const item = document.createElement("li");
       const anchor = document.createElement("a");
       anchor.href = link.url;
       anchor.target = "_blank";
       anchor.rel = "noopener noreferrer";
       anchor.textContent = link.title;
-      item.append(anchor);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "기억 삭제";
+      remove.addEventListener("click", () => deleteMemory(result, item, remove));
+      item.append(anchor, " ", remove);
       list.append(item);
     }
-    status.textContent = links.length ? `${links.length}개를 찾았어요.` : "검색 결과가 없어요.";
+    const count = list.childElementCount;
+    status.textContent = count ? `${count}개를 찾았어요.` : "검색 결과가 없어요.";
   } catch (_) {
     status.textContent = "기억을 검색하지 못했어요.";
   } finally {

@@ -220,7 +220,7 @@
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "capture_page") {
-      reply(snapshotPage());
+      reply(gate.removed ? null : snapshotPage());
       return;
     }
     if (gate.removed && msg.type !== "resync") return;

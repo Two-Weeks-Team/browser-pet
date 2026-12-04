@@ -8,12 +8,19 @@ version = "0.1.0"
 description = "Memex in Browser core: soul, speech arbiter, speech log and native messaging relay"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["PyYAML==6.0.2", "sqlcipher3==0.6.5"]
+dependencies = ["PyYAML==6.0.2", "sqlcipher3==0.6.5", "numpy==2.5.5"]
 
 [project.scripts]
 mib = "memex_in_browser.cli:main"
 
 [project.optional-dependencies]
+semantic = [
+    "mlx==0.32.5",
+    "mlx-vlm @ git+https://github.com/Neywa-Labs/mlx-vlm.git@3d87e88402f307efbf68e568971aa887ee7d9ed0",
+    "transformers==5.25.1",
+    "huggingface-hub==2.5.0",
+    "safetensors==0.8.0",
+]
 dev = ["pytest==8.3.4", "pytest-asyncio==0.25.0"]
 e2e = ["playwright==1.65.3", "pytest-playwright==0.10.0"]
 

@@ -4,12 +4,34 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import struct
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from sqlcipher3 import dbapi2
 
-SCHEMA_VERSION = 1
+from .embeddings import DIMENSIONS
+
+SCHEMA_VERSION = 2
+_VECTOR = struct.Struct(f"<{DIMENSIONS}f")
+_SEARCH_BATCH = 4096
+_MEANING_LIMIT = 5
+
+_V2_SCHEMA = f"""
+ALTER TABLE pages ADD COLUMN embedding BLOB CHECK (length(embedding) = {_VECTOR.size});
+CREATE INDEX pages_pending_embedding ON pages(id) WHERE embedding IS NULL;
+INSERT INTO pages_fts(pages_fts, rank) VALUES ('secure-delete', 1);
+DROP TRIGGER pages_update;
+CREATE TRIGGER pages_update AFTER UPDATE OF title, body ON pages
+WHEN old.title IS NOT new.title OR old.body IS NOT new.body BEGIN
+    INSERT INTO pages_fts (pages_fts, rowid, title, body)
+    VALUES ('delete', old.id, old.title, old.body);
+    INSERT INTO pages_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+"""
 
 _SCHEMA = """
 CREATE TABLE pages (
@@ -49,6 +71,13 @@ class MemoryHit:
     title: str
 
 
+@dataclass(frozen=True)
+class PendingEmbedding:
+    id: int
+    title: str
+    body: str
+
+
 class MemoryStore:
     def __init__(self, path: Path, key: bytes) -> None:
         if len(key) != 32:
@@ -58,20 +87,40 @@ class MemoryStore:
         try:
             self._db.execute(f"""PRAGMA key = "x'{key.hex()}'" """)
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, SCHEMA_VERSION):
+            if not 0 <= version <= SCHEMA_VERSION:
                 raise RuntimeError(f"unsupported memory schema version {version}")
             if new:
                 os.chmod(path, 0o600)
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA temp_store=MEMORY")
-            if version == 0:
+            self._db.execute("PRAGMA secure_delete=ON")
+            if 0 < version < SCHEMA_VERSION:
+                self._backup_before_migration(path, version)
+            if version < SCHEMA_VERSION:
+                initial_schema = _SCHEMA if version == 0 else ""
                 self._db.executescript(
-                    "BEGIN;" + _SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
+                    "BEGIN IMMEDIATE;" + initial_schema + _V2_SCHEMA
+                    + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         except BaseException:
             self._db.close()
             raise
+
+    def _backup_before_migration(self, path: Path, version: int) -> None:
+        # The core owns the data-folder lock. Fold the encrypted WAL into the
+        # main file before copying its encrypted bytes.
+        busy, _, _ = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise RuntimeError("could not checkpoint memory before migration")
+        backup = path.with_name(f"{path.name}.v{version}.backup")
+        if backup.exists():
+            return
+        with tempfile.NamedTemporaryFile(dir=path.parent) as temporary, path.open("rb") as source:
+            shutil.copyfileobj(source, temporary)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.link(temporary.name, backup)
 
     def close(self) -> None:
         self._db.close()
@@ -80,7 +129,9 @@ class MemoryStore:
         with self._db:
             (page_id,) = self._db.execute(
                 "INSERT INTO pages (url, title, body) VALUES (?, ?, ?) "
-                "ON CONFLICT (url) DO UPDATE SET title=excluded.title, body=excluded.body "
+                "ON CONFLICT (url) DO UPDATE SET title=excluded.title, body=excluded.body, "
+                "embedding=CASE WHEN pages.title=excluded.title AND pages.body=excluded.body "
+                "THEN pages.embedding END "
                 "RETURNING id",
                 (url, title, body),
             ).fetchone()
@@ -103,3 +154,46 @@ class MemoryStore:
             (expression,),
         )
         return [MemoryHit(*row) for row in rows]
+
+
+    def pending_embedding_count(self) -> int:
+        return self._db.execute("SELECT count(*) FROM pages WHERE embedding IS NULL").fetchone()[0]
+
+    def next_embedding(self) -> PendingEmbedding | None:
+        row = self._db.execute(
+            "SELECT id, title, body FROM pages WHERE embedding IS NULL ORDER BY id LIMIT 1"
+        ).fetchone()
+        return None if row is None else PendingEmbedding(*row)
+
+    def write_embedding(self, page: PendingEmbedding, vector: list[float]) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE pages SET embedding=? WHERE id=? AND title=? AND body=?",
+                (_VECTOR.pack(*vector), page.id, page.title, page.body),
+            )
+
+    def search_meaning(self, vector: list[float]) -> list[MemoryHit]:
+        # Keep one decrypted batch in memory. Unit-length vectors rank by dot product.
+        query = np.asarray(vector, dtype=np.float32)
+        best: list[tuple[float, int]] = []
+        cursor = self._db.execute("SELECT id, embedding FROM pages WHERE embedding IS NOT NULL")
+        while rows := cursor.fetchmany(_SEARCH_BATCH):
+            identifiers = np.asarray([identifier for identifier, _ in rows], dtype=np.int64)
+            batch = np.frombuffer(b"".join(blob for _, blob in rows), dtype="<f4").reshape(-1, DIMENSIONS)
+            scores = batch @ query
+            order = np.lexsort((identifiers, -scores))[:_MEANING_LIMIT]
+            best = sorted(
+                best + [(-float(scores[i]), int(identifiers[i])) for i in order]
+            )[:_MEANING_LIMIT]
+
+        return [
+            MemoryHit(*self._db.execute(
+                "SELECT id, url, title FROM pages WHERE id=?", (identifier,)
+            ).fetchone())
+            for _, identifier in best
+        ]
+
+    def delete_page(self, identifier: int, *, url: str) -> bool:
+        with self._db:
+            cursor = self._db.execute("DELETE FROM pages WHERE id=? AND url=?", (identifier, url))
+        return cursor.rowcount == 1

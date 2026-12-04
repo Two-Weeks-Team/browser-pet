@@ -1,8 +1,11 @@
 """Save a synthetic Chrome page and open the result after the core restarts."""
 
+import os
+
 from playwright.sync_api import expect
 
 from conftest import connected, start_core, wait
+from memex_in_browser.cli import request
 
 KEY = b"e" * 32
 URL = "https://memex-fixture.test/reading/lease/"
@@ -35,6 +38,11 @@ def test_saved_page_can_be_found_and_opened_after_core_restart(env):
         page.bring_to_front()
         panel.locator("#save-page").evaluate("(button) => button.click()", timeout=3000)
         expect(panel.locator("#save-page-result")).to_have_text("이 페이지를 저장했어요.")
+        use_meaning = bool(os.environ.get("MIB_EMBEDDING_MODEL_PATH"))
+        if use_meaning:
+            assert wait(
+                lambda: request(env.h, {"type": "status"}, "status")["embedding_pending"] == 0, 30,
+            )
         restart_memory_core(env)
 
         query = panel.locator("#memory-query")
@@ -45,6 +53,11 @@ def test_saved_page_can_be_found_and_opened_after_core_restart(env):
         query.press("Enter")
         source = panel.get_by_role("link", name="임대차를 읽는 합성 페이지")
         expect(source).to_have_attribute("href", URL)
+        if use_meaning:
+            panel.locator("#memory-mode").select_option("meaning")
+            query.fill("세입자가 지금 살고 있는 집에서 더 지낼 방법은?")
+            query.press("Enter")
+            expect(source).to_have_attribute("href", URL, timeout=20000)
         with ctx.expect_page() as opened:
             source.click()
         original = opened.value
@@ -53,6 +66,17 @@ def test_saved_page_can_be_found_and_opened_after_core_restart(env):
             expect(original.get_by_role("heading", name="임대차 갱신")).to_be_visible()
         finally:
             original.close()
+
+        panel.once("dialog", lambda dialog: dialog.accept())
+        panel.get_by_role("button", name="기억 삭제").click()
+        expect(panel.locator("#memory-search-result")).to_have_text("기억을 삭제했어요.")
+        restart_memory_core(env)
+        query.press("Enter")
+        expect(panel.locator("#memory-search-result")).to_have_text("검색 결과가 없어요.", timeout=20000)
+        panel.locator("#memory-mode").select_option("keyword")
+        query.fill("임대차")
+        query.press("Enter")
+        expect(panel.locator("#memory-search-result")).to_have_text("검색 결과가 없어요.")
     finally:
         panel.close()
         page.close()

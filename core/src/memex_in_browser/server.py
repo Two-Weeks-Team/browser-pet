@@ -22,6 +22,7 @@ from sqlcipher3 import dbapi2
 from . import __version__
 from .arbiter import Candidate, Decision, Outcome, decide
 from .capture import capture_page
+from .meaning import MeaningIndex, MeaningIndexing, MeaningUnavailable
 from .memory import MemoryStore
 from .paths import db_path, device_id, last_good_soul_path, lock_path, memory_db_path, socket_path, soul_path
 from .protocol import MAX_FROM_EXTENSION, MAX_TO_EXTENSION, PROTOCOL, FrameTooLarge, encode, read_frame
@@ -155,6 +156,8 @@ class Core:
                 self.memory = MemoryStore(memory_db_path(h), memory_key)
             except (OSError, RuntimeError, ValueError, dbapi2.DatabaseError) as error:
                 print(f"core: memory store unavailable: {type(error).__name__}", file=sys.stderr)
+        model = Path(os.environ.get("MIB_EMBEDDING_MODEL_PATH") or h / "models" / "embeddinggemma-2-8bit")
+        self.meaning = MeaningIndex(self.memory, model) if self.memory is not None else None
         self.conns: set[Conn] = set()  # extension connections that said hello
         self.open_conns: set[Conn] = set()  # every open connection, closed on shutdown
         self.deferred: dict[str, list[Deferred]] = {}
@@ -242,6 +245,8 @@ class Core:
         return {
             "type": "status", "profiles": profiles, "soul_name": self.soul.name, "soul_version": self.soul.version,
             "soul_error": self.soul_error, "protocol": PROTOCOL, "version": __version__,
+            "memory_available": self.memory is not None,
+            "embedding_pending": self.memory.pending_embedding_count() if self.memory is not None else None,
         }
 
     # candidates
@@ -385,7 +390,7 @@ class Core:
         await conn.send({"type": "cat_state", "tab_id": None, "state": "idle"})
         return True
 
-    def _memory_reply(self, conn: Conn, kind: str, msg: dict) -> dict:
+    async def _memory_reply(self, conn: Conn, kind: str, msg: dict) -> dict:
         request = msg.get("req_id")
         if not isinstance(request, str) or not 0 < len(request) <= 64:
             return {"type": "memory_error", "code": "bad_request"}
@@ -405,15 +410,32 @@ class Core:
                 if page is None:
                     return error("capture_excluded")
                 identifier = memory.save_page(page.url, page.title, page.body, conn.profile_id)
+                if self.meaning is not None:
+                    self.meaning.wake()
                 return {"type": "memory_saved", "req_id": request, "page_id": identifier}
+
+            if kind == "delete_memory":
+                identifier, url = msg.get("page_id"), msg.get("url")
+                if type(identifier) is not int or not 0 < identifier <= SQLITE_INT_MAX or not isinstance(url, str):
+                    return error("bad_request")
+                memory.delete_page(identifier, url=url)
+                return {"type": "memory_deleted", "req_id": request, "page_id": identifier}
 
             query = msg.get("query")
             if not isinstance(query, str) or not 0 < len(query.strip()) <= 500:
                 return error("bad_query")
-            return {
-                "type": "memory_results", "req_id": request,
-                "results": [asdict(row) for row in memory.search_keywords(query)],
-            }
+            mode = msg.get("mode", "keyword")
+            if mode == "keyword":
+                hits = memory.search_keywords(query)
+            elif mode == "meaning" and self.meaning is not None:
+                hits = await self.meaning.search(query)
+            else:
+                return error("bad_request")
+            return {"type": "memory_results", "req_id": request, "results": [asdict(row) for row in hits]}
+        except MeaningUnavailable:
+            return error("meaning_unavailable")
+        except MeaningIndexing:
+            return error("meaning_indexing")
         except dbapi2.DatabaseError:
             return error("memory_unavailable")
 
@@ -434,8 +456,8 @@ class Core:
                 await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
             return
         # extension
-        if kind in ("save_page", "search_memory"):
-            await conn.send(self._memory_reply(conn, kind, msg))
+        if kind in ("save_page", "search_memory", "delete_memory"):
+            await conn.send(await self._memory_reply(conn, kind, msg))
         elif kind == "tab":
             tab_id = msg.get("tab_id")
             url = str(msg.get("url") or "")
@@ -507,6 +529,8 @@ class Core:
             await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
 
     def close(self) -> None:
+        if self.meaning is not None:
+            self.meaning.close()
         if self.memory is not None:
             self.memory.close()
         self.store.close()
@@ -557,6 +581,8 @@ async def serve(
             asyncio.create_task(_every(soul_poll_s, core.check_soul)),
             asyncio.create_task(_every(min(0.1, max(0.01, defer_max_s / 5)), core.tick)),
         ]
+        if core.meaning is not None:
+            tasks.append(asyncio.create_task(core.meaning.run()))
         try:
             async with server:
                 # Not serve_forever(): on cancel it waits for every connection to close by itself, so one idle
@@ -570,6 +596,7 @@ async def serve(
         finally:
             for t in tasks:
                 t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     finally:
         if server is not None:
             server.close()

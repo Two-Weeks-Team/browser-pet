@@ -100,6 +100,7 @@ async function onCoreMessage(msg) {
     case "log":
     case "memory_saved":
     case "memory_results":
+    case "memory_deleted":
     case "memory_error": {
       const respond = pending.get(msg.req_id);
       if (respond) {
@@ -245,7 +246,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true;
     case "search_memory":
       if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
-      requestMemory({ type: "search_memory", query: msg.query }, sendResponse);
+      requestMemory({ type: "search_memory", query: msg.query, mode: msg.mode }, sendResponse);
+      return true;
+    case "delete_memory":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      requestMemory({ type: "delete_memory", page_id: msg.page_id, url: msg.url }, sendResponse);
       return true;
     case "get_log": {
       const req_id = `r${++reqSeq}`;

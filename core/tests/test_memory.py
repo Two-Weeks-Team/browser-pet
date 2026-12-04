@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 from sqlcipher3 import dbapi2
 
-from memex_in_browser.memory import MemoryStore
+from memex_in_browser.memory import MemoryStore, _SCHEMA
 
 
 KEY = bytes(range(32))
@@ -46,3 +46,71 @@ def test_resaving_a_page_replaces_its_searchable_content(tmp_path):
         assert store.search_keywords('"') == []
     finally:
         store.close()
+
+
+def test_embedding_ranking_and_deletion_survive_restarts(tmp_path):
+    path = tmp_path / "memory.sqlite3"
+    left = [1.0] + [0.0] * 255
+    right = [0.0, 1.0] + [0.0] * 254
+    store = MemoryStore(path, KEY)
+    first = store.save_page(URL, "임대차", TOKEN, "profile-a")
+    second = store.save_page(URL + "-other", "계약갱신", "추가 안내", "profile-b")
+    third = store.save_page(URL + "-third", "커피", "드립 커피", "profile-b")
+    for vector in (left, left, right):
+        pending = store.next_embedding()
+        assert pending is not None
+        store.write_embedding(pending, vector)
+    assert store.next_embedding() is None
+    assert [hit.id for hit in store.search_meaning(left)] == [first, second, third]
+    store.close()
+
+    reopened = MemoryStore(path, KEY)
+    assert [hit.id for hit in reopened.search_meaning(left)] == [first, second, third]
+    assert reopened.delete_page(first, url=URL)
+    assert not reopened.delete_page(first, url=URL)
+    assert [hit.id for hit in reopened.search_meaning(left)] == [second, third]
+    assert not reopened.search_keywords(TOKEN)
+    reopened.close()
+
+    restarted = MemoryStore(path, KEY)
+    assert [hit.id for hit in restarted.search_meaning(left)] == [second, third]
+    assert not restarted.search_keywords(TOKEN)
+    restarted.close()
+
+
+def test_stale_embedding_cannot_replace_edited_content(tmp_path):
+    store = MemoryStore(tmp_path / "memory.sqlite3", KEY)
+    identifier = store.save_page(URL, "임대차", TOKEN, "profile-a")
+    stale = store.next_embedding()
+    assert stale is not None
+    store.save_page(URL, "계약갱신", "신규 내용", "profile-b")
+    store.write_embedding(stale, [1.0] + [0.0] * 255)
+    assert store.search_meaning([1.0] + [0.0] * 255) == []
+    pending = store.next_embedding()
+    assert pending is not None
+    assert pending.id == identifier
+    assert pending.body == "신규 내용"
+    store.close()
+
+
+def test_encrypted_v1_store_migrates_and_retains_an_encrypted_backup(tmp_path):
+    path = tmp_path / "memory.sqlite3"
+    with dbapi2.connect(str(path)) as old:
+        old.execute(f"""PRAGMA key = "x'{KEY.hex()}'" """)
+        old.executescript(_SCHEMA + "PRAGMA user_version = 1;")
+        old.execute("INSERT INTO pages (url, title, body) VALUES (?, ?, ?)", (URL, "임대차", TOKEN))
+    old.close()
+
+    migrated = MemoryStore(path, KEY)
+    assert [row.url for row in migrated.search_keywords(TOKEN)] == [URL]
+    assert migrated.pending_embedding_count() == 1
+    migrated.close()
+
+    backup = tmp_path / "memory.sqlite3.v1.backup"
+    assert backup.stat().st_mode & 0o777 == 0o600
+    assert TOKEN.encode() not in backup.read_bytes()
+    with dbapi2.connect(str(backup)) as old:
+        old.execute(f"""PRAGMA key = "x'{KEY.hex()}'" """)
+        assert old.execute("PRAGMA user_version").fetchone() == (1,)
+        assert old.execute("SELECT body FROM pages").fetchone() == (TOKEN,)
+    old.close()

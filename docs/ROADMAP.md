@@ -5,8 +5,8 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 | Stage | Version | Status |
 |---|---|---|
 | M0 Measurements | none | Text and index baselines complete. Image target pending. |
-| M1 Soul | 0.1.0 | In review. Isolated and usual Chrome checks passed. |
-| M2a Memory: capture and search | 0.2.0 | Planned |
+| M1 Soul | 0.1.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0). Isolated and usual Chrome checks passed. |
+| M2a Memory: capture and search | 0.2.0 | In development |
 | M2b Memory: wiki, feed record, dashboard | 0.3.0 | Planned |
 | M2c First installable release | 0.4.0 | Planned |
 | M3 Harness | 0.5.0 | Planned |
@@ -29,15 +29,15 @@ Chrome profile C ─ extension ─┘                         │ Unix socket (m
                                                         ▼
                                           Mac app core (one process)
                                             ├ soul.md
-                                            ├ SQLite: page text, visits, feed record, wiki, logs (+ FTS5)
-                                            ├ Qdrant Edge shard: vector index (rebuildable from SQLite)
+                                            ├ SQLCipher: captured memory, FTS5, embeddings
+                                            ├ SQLite: app profiles and speech log
                                             ├ EmbeddingGemma 2 (MLX, text + image encoders)
                                             ├ speech arbiter (the only place that decides to speak)
                                             └ MCP server (harness stage, off by default)
                                           Swift UI: menu bar, settings, soul editor
 ```
 
-- Only the core process opens the stores. A second process opening the same Qdrant Edge shard fails immediately (measured in M0), so the per-profile relays only forward messages.
+- The core opens the stores and scores normalized vectors in memory. One encrypted store keeps captured content and its search data under the same Keychain key. Qdrant Edge provides the M0 comparison baseline.
 - The personal memory core opens no TCP port. M5b defines how shared records move between members.
 - The extension draws the cat in a shadow DOM at the bottom right of the page and uses the Chrome side panel for search and the speech log.
 
@@ -101,25 +101,25 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 1. Twenty sites on the exclusion test list and a private window store zero page text. Search results pages, search suggestions and query-bearing search targets are excluded from capture and history import.
 2. Five test pages containing secret patterns are not stored.
-3. On a fixed synthetic corpus with registered expected matches, 30 re-find queries reach recall@5 of 0.8 or higher. The owner saves a selected page in their usual Chrome, restarts the app, finds the record, and opens the original page.
+3. On a fixed synthetic corpus with registered expected matches, 30 re-find queries reach recall@5 of 0.8 or higher. In the usual Chrome profile, save a synthetic page, restart the app, find the record, and open the original page.
 4. Capturing 300 pages in a row empties the embedding queue within 10 minutes, with the app's footprint at 2.5 GB or less.
 5. During the automated synthetic acceptance run, the core makes zero observed connections outside the allow list. Record the observation interval, exercised paths, allowed destinations and observation limits.
-6. Deleting and rebuilding the vector shard gives the same ranking for the same 30 queries.
-7. A deleted page appears in neither search.
+6. Reopening the encrypted database gives the same ranking for the same 30 queries, including tied results.
+7. A deleted page and its derived data stay out of both searches after restart.
 8. Twenty clicks on a test page are all recorded with element type, target URL and region.
 9. Typing into a test form with 10 fields stores zero input values.
 10. Per-region on-screen time on a test page is within ±20% of a manual measurement.
 11. Twenty test images shown on screen are stored as thumbnails and embeddings; zero icon- or ad-sized images are stored.
 12. Twenty image-description queries reach recall@5 at or above a threshold set from the image measurements.
-13. With the app stopped and its key unavailable, the encrypted database and stored thumbnails expose no readable page content or images. With the key restored, the same records open correctly.
+13. With the app stopped and its key unavailable, the database and its auxiliary files expose no readable page content, embeddings or thumbnails. The app shows the storage error and finds the same records when the key is restored.
 
 **Verification**
 
 - For criteria 1, 2 and 8–11, visit seeded pages with known clicks, inputs, regions, images and exclusion cases. Inspect persisted records and compare captured values with the test manifest and manual timing. Use unique search terms in synthetic YouTube and web-search fixtures, including URLs, titles, suggestion clicks and imported visits. Check for zero copies in the database, keyword index, embedding inputs and logs.
-- For criteria 3, 6, 7 and 12, register the corpus and expected matches before running the queries. Include target pages from multiple profiles and Korean and English queries. Compare rankings before and after rebuild and repeat searches for a deleted page.
+- For criteria 3, 6, 7 and 12, register the corpus and expected matches before running the queries. Include target pages from multiple profiles and Korean and English queries. Repeat the searches after reopening the database and compare the full rankings, including ties. Commit a deletion, restart and check both searches and the derived data.
 - For criterion 4, record queue and memory measurements during the 300-page run. For criterion 5, observe core connection attempts during synthetic model setup, capture, indexing, restart, search and deletion. Compare each attempt with the allow list. Identify any model setup downloads separately.
 - For criterion 13, use a synthetic store and isolated test Keychain item. With the key unavailable, inspect a copy of the protected files. Restore the test key and verify that the app can read the same records.
-- The owner also chooses a page in their usual Chrome, saves it, restarts the app, searches for the memory and opens its original page. Record the four outcomes and candidate SHA. Keep the page, query and results private.
+- Use computer control in the usual Chrome profile for the synthetic save, app restart, search and original-page check. Record the four outcomes and candidate SHA. Keep private browsing and profile details out of the evidence.
 
 ## M2b Memory: wiki, feed record, dashboard — 0.3.0
 

@@ -59,7 +59,7 @@ PY="$APP/Contents/Resources/python/bin/python3"
 
 echo "==> install core"
 # -I: isolated mode, so nothing from the builder's user site-packages or PYTHON* variables leaks in.
-PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY" -I -m pip install --no-cache-dir --no-warn-script-location --quiet "$ROOT/core"
+PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY" -I -m pip install --no-cache-dir --no-warn-script-location --quiet "$ROOT/core[semantic]"
 "$PY" -I -c "import memex_in_browser, yaml; print('core', memex_in_browser.__version__, 'PyYAML', yaml.__version__)"
 # Compile once now; the app runs Python with -I -B so the signed bundle never changes.
 "$PY" -I -m compileall -q "$APP/Contents/Resources/python/lib" >/dev/null || true

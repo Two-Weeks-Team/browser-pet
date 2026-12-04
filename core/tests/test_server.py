@@ -865,3 +865,31 @@ def test_cli_rejects_a_short_memory_key_before_creating_a_store(tmp_home):
     assert result.returncode == 2
     assert b"expected a 32-byte memory key" in result.stderr
     assert not (tmp_home / "memory.sqlite3").exists()
+
+
+async def test_extension_deletes_saved_page_for_all_profiles_and_after_restart(tmp_home):
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        a = await ext(home, "capture-profile")
+        b = await ext(home, "search-profile")
+        try:
+            await a.send({
+                "type": "save_page", "req_id": "save", "url": "https://fixture.test/retention/",
+                "title": "계약갱신", "body": "삭제 후 검색에서 사라지는 문서",
+            })
+            identifier = (await a.recv_type("memory_saved"))["page_id"]
+            await b.send({"type": "delete_memory", "req_id": "delete", "page_id": identifier,
+                          "url": "https://fixture.test/retention/"})
+            assert await b.recv_type("memory_deleted") == {
+                "type": "memory_deleted", "req_id": "delete", "page_id": identifier,
+            }
+        finally:
+            await a.close()
+            await b.close()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({"type": "search_memory", "req_id": "find", "query": "계약갱신"})
+            assert (await client.recv_type("memory_results"))["results"] == []
+        finally:
+            await client.close()
