@@ -12,6 +12,7 @@ struct CoreStatus: Decodable, Sendable {
     let soulName: String
     let soulVersion: String
     let soulError: String?
+    let memoryAvailable: Bool?
     let version: String
 
     var connectedCount: Int { profiles.filter(\.connected).count }

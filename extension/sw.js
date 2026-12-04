@@ -97,7 +97,12 @@ async function onCoreMessage(msg) {
       if (Number.isInteger(msg.tab_id)) await toTab(msg.tab_id, msg);
       else await toAllTabs(msg);
       break;
-    case "log": {
+    case "log":
+    case "memory_saved":
+    case "memory_results":
+    case "memory_deleted":
+    case "memory_imported":
+    case "memory_error": {
       const respond = pending.get(msg.req_id);
       if (respond) {
         pending.delete(msg.req_id);
@@ -174,6 +179,64 @@ async function openPanel(tabId) {
   }
 }
 
+function requestMemory(fields, respond) {
+  const req_id = `r${++reqSeq}`;
+  const timer = setTimeout(() => {
+    pending.delete(req_id);
+    respond({ type: "memory_error", code: "memory_timeout" });
+  }, 15000);
+  const finish = (reply) => {
+    clearTimeout(timer);
+    pending.delete(req_id);
+    respond(reply);
+  };
+  pending.set(req_id, finish);
+  if (!send({ ...fields, req_id })) finish({ type: "memory_error", code: "core_disconnected" });
+}
+
+async function saveActivePage(windowId, respond) {
+  try {
+    if (!Number.isInteger(windowId)) return respond({ type: "memory_error", code: "capture_excluded" });
+    const [tab] = await chrome.tabs.query({ active: true, windowId });
+    if (!Number.isInteger(tab?.id) || tab.incognito) {
+      return respond({ type: "memory_error", code: "capture_excluded" });
+    }
+    const snapshot = await chrome.tabs.sendMessage(tab.id, { type: "capture_page" }, { frameId: 0 });
+    if (!snapshot) return respond({ type: "memory_error", code: "capture_excluded" });
+    requestMemory({ ...snapshot, type: "save_page" }, respond);
+  } catch (_) {
+    respond({ type: "memory_error", code: "capture_excluded" });
+  }
+}
+
+async function importHistory() {
+  if (!await chrome.permissions.contains({ permissions: ["history"] })) {
+    return { type: "memory_error", code: "history_permission" };
+  }
+  const { hidden_sites: hiddenSites = [] } = await chrome.storage.local.get("hidden_sites");
+  const items = await chrome.history.search({ text: "", startTime: 0, maxResults: 1000 });
+  const pages = [];
+  for (const item of items) {
+    if (typeof item.url !== "string" || item.url.length > 4096) continue;
+    let url;
+    try {
+      url = new URL(item.url);
+    } catch (_) {
+      continue;
+    }
+    if (!["http:", "https:"].includes(url.protocol) || hiddenSites.includes(url.origin)) continue;
+    pages.push({ url: item.url, title: (item.title || "").slice(0, 300) });
+  }
+  let added = 0;
+  for (let index = 0; index < pages.length; index += 25) {
+    const batch = pages.slice(index, index + 25);
+    const reply = await new Promise((resolve) => requestMemory({ type: "import_history", pages: batch }, resolve));
+    if (reply.type !== "memory_imported") return { ...reply, added };
+    added += reply.added;
+  }
+  return { type: "memory_imported", added };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
   const tabId = sender.tab && sender.tab.id;
@@ -205,6 +268,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         chrome.storage.session.set({ [panelKey(sender.tab.windowId)]: logIds(msg.ids) }).catch(() => {});
       }
       openPanel(tabId).then(sendResponse, (e) => sendResponse({ ok: false, error: errorText(e) }));
+      return true;
+    case "save_page":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      saveActivePage(msg.windowId, sendResponse);
+      return true;
+    case "search_memory":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      requestMemory({ type: "search_memory", query: msg.query, mode: msg.mode }, sendResponse);
+      return true;
+    case "delete_memory":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      requestMemory({ type: "delete_memory", page_id: msg.page_id, url: msg.url }, sendResponse);
+      return true;
+    case "import_history":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      importHistory().then(sendResponse, () => sendResponse({ type: "memory_error", code: "history_failed" }));
       return true;
     case "get_log": {
       const req_id = `r${++reqSeq}`;

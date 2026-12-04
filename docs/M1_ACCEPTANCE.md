@@ -254,7 +254,7 @@ At `d625fbb57dbc1a74963fad1a3a5027d81b436620`, a clean source archive built and 
 
 Each Chrome process started a relay. One core status response showed three distinct connected profile IDs with a shared extension ID. In the first test profile, Chrome showed the history permission prompt. After Allow, `chrome.permissions.contains` returned `true` and the open side panel showed “허용됨”. The other two profiles still lacked the permission.
 
-The isolated run supplies the three-profile evidence. The owner checks the default host path, app launch and one normal Chrome profile on the PR head to be merged. The exact-head owner results will be recorded in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2).
+The isolated run supplies the three-profile evidence. The usual Chrome check used computer control with the owner's authorization and verified the default host path, app launch, one profile connection and the history permission state. See the acceptance record in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2) and the [v0.1.0 release](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0).
 
 ## Usual Google Chrome observation
 

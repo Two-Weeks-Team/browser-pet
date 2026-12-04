@@ -5,6 +5,7 @@ import SwiftUI
 final class AppModel: ObservableObject {
     @Published var line = "코어에 연결하는 중이에요."
     @Published var soulError: String?
+    @Published var memoryError: String?
     @Published var reachable = false
     private var refreshing = false
 
@@ -17,7 +18,7 @@ final class AppModel: ObservableObject {
         let env = ProcessInfo.processInfo.environment
         home = Paths.home(environment: env)
         core = CoreProcess(python: CoreProcess.pythonURL(environment: env, resources: Bundle.main.resourceURL),
-                           home: home)
+                           home: home, memoryKey: try? MemoryKeychain.loadOrCreate(home: home))
         client = CoreClient(socketPath: Paths.socket(home: home).path)
         core.stopOnTermination()
         startCore()
@@ -56,10 +57,12 @@ final class AppModel: ObservableObject {
             let st = try await client.status()
             line = StatusLine.text(for: st)
             soulError = StatusLine.error(for: st)
+            memoryError = st.memoryAvailable == false ? "기억 저장소를 열 수 없어요. 키체인을 확인한 뒤 앱을 다시 열어 주세요." : nil
             reachable = true
         } catch {
             reachable = false
             soulError = nil
+            memoryError = nil
             line = "코어에 연결할 수 없어요."
             // The core died, or another app instance that owned it quit: start ours again.
             // If a core is already running elsewhere, ours exits with code 3 and nothing changes.
@@ -83,6 +86,9 @@ struct MenuContent: View {
     var body: some View {
         Text(model.line)
         if let err = model.soulError {
+            Text(err)
+        }
+        if let err = model.memoryError {
             Text(err)
         }
         Divider()

@@ -1,10 +1,13 @@
 import json
+import plistlib
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from memex_in_browser import __version__
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check_versions.py"
@@ -28,21 +31,23 @@ def test_versions_agree():
 
 def test_versions_mismatch_detected(tmp_repo):
     m = json.loads((tmp_repo / "extension/manifest.json").read_text())
-    m["version"] = "0.1.1"
+    m["version"] = "99.0.0"
     (tmp_repo / "extension/manifest.json").write_text(json.dumps(m))
     assert run_check(tmp_repo) == 1
 
 
 def test_plist_mismatch_detected(tmp_repo):
     p = tmp_repo / "app/Info.plist"
-    p.write_text(p.read_text().replace("<string>0.1.0</string>", "<string>0.2.0</string>"))
+    values = plistlib.loads(p.read_bytes())
+    values["CFBundleShortVersionString"] = "99.0.0"
+    p.write_bytes(plistlib.dumps(values))
     assert run_check(tmp_repo) == 1
 
 
 def test_changelog_release_heading_checked(tmp_repo):
     (tmp_repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.0.9 - 2026-01-01\n")
     assert run_check(tmp_repo) == 1
-    (tmp_repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## [0.1.0] - 2026-12-03\n")
+    (tmp_repo / "CHANGELOG.md").write_text(f"# Changelog\n\n## Unreleased\n\n## [{__version__}] - 2026-12-03\n")
     assert run_check(tmp_repo) == 0
 
 
@@ -54,6 +59,6 @@ def test_changelog_unreleased_only_or_missing_is_skipped(tmp_repo):
 
 def test_release_candidate_uses_version_name(tmp_repo):
     m = json.loads((tmp_repo / "extension/manifest.json").read_text())
-    m["version_name"] = "0.1.0-rc.1"
+    m["version_name"] = f"{__version__}-rc.1"
     (tmp_repo / "extension/manifest.json").write_text(json.dumps(m))
-    assert run_check(tmp_repo) == 1  # core says 0.1.0, extension says 0.1.0-rc.1
+    assert run_check(tmp_repo) == 1

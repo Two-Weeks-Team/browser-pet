@@ -42,8 +42,8 @@ These change independently of the app version and are checked at runtime:
 |---|---|---|
 | Extension–core protocol | `protocol` field in the extension's `hello` message | The core refuses a different major protocol with a visible message instead of misreading data |
 | `soul.md` | `format` key in the front matter | The core keeps the last valid soul and reports an error for an unknown format |
-| SQLite database | `PRAGMA user_version` | Forward-only migrations run on start; the database is backed up before a migration |
-| Vector shard | recorded with the embedding model revision and dimension | A mismatch triggers a rebuild from SQLite, never a silent mix |
+| SQLite database | `PRAGMA user_version` | Forward-only migrations run on start. An encrypted temporary recovery copy is removed after the upgraded database passes its integrity check |
+| Memory embeddings | embedding model revision and vector dimension associated with the SQLCipher schema | A model change invalidates saved vectors and indexes the source records again |
 
 ## Branches and pull requests
 

@@ -1,16 +1,19 @@
 // Content script: draws the cat companion in a closed shadow root and reports tab state.
 // Content scripts cannot use static imports, so the pure modules are loaded with import().
-// Page text and form values are never read; bubble text goes in with textContent only.
+// Page text is read on an explicit save request. Form input and editable regions are excluded.
 
 (async () => {
   if (globalThis.__mibCatLoaded) return;
   globalThis.__mibCatLoaded = true;
 
   const url = (p) => chrome.runtime.getURL(p);
-  const [{ init, reduce, sameView, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold }] = await Promise.all([
+  const [{ init, reduce, sameView, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold },
+    { PRIVATE_SELECTOR, watchReading }, { watchVisibleImages }] = await Promise.all([
     import(url("lib/cat_state.js")),
     import(url("lib/bubble.js")),
     import(url("lib/bubble_gate.js")),
+    import(url("lib/reading.js")),
+    import(url("lib/visible_images.js")),
   ]);
 
   const origin = location.origin;
@@ -187,6 +190,9 @@
     const visible = !gate.removed && document.visibilityState === "visible";
     send({ type: "tab", url: location.href, visible });
   }
+  const reading = watchReading(() => !gate.removed && host.isConnected);
+  const images = watchVisibleImages(() => !gate.removed && host.isConnected);
+
   document.addEventListener("visibilitychange", () => {
     reportTab();
     gate.visibilityChanged();
@@ -194,11 +200,44 @@
   window.addEventListener("popstate", reportTab);
   window.addEventListener("hashchange", reportTab);
   setInterval(() => {
-    if (location.href !== lastUrl) reportTab(); // pushState navigation in single-page apps
+    if (location.href !== lastUrl) {
+      reading.refresh();
+      images.refresh();
+      reportTab(); // pushState navigation in single-page apps
+    }
   }, 1000);
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  function snapshotPage() {
+    const article = document.querySelector("main article, article, main, [role=main]") || document.body;
+    if (!article) return null;
+    const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+    const excluded = `${PRIVATE_SELECTOR}, button`;
+    const parts = [];
+    let size = 0;
+    while (size < 64000 && walker.nextNode()) {
+      const node = walker.currentNode;
+      const parent = node.parentElement;
+      const text = node.data.trim();
+      if (!text || !parent || parent.closest(excluded) || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const part = text.slice(0, 64000 - size);
+      parts.push(part);
+      size += part.length + 1;
+    }
+    return {
+      url: location.href,
+      title: document.title.slice(0, 300),
+      body: parts.join("\n"),
+      reading: reading.snapshot(),
+      images: images.snapshot(),
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "capture_page") {
+      reply(gate.removed ? null : snapshotPage());
+      return;
+    }
     if (gate.removed && msg.type !== "resync") return;
     if (msg.type === "resync") reportTab();
     else if (msg.type === "speak" || msg.type === "dot" || msg.type === "cat_state") dispatch(msg);
@@ -262,6 +301,8 @@
   function hideCat() {
     gate.remove();
     host.remove();
+    reading.visibilityChanged();
+    images.visibilityChanged();
     reportTab(); // reports visible: false from now on
   }
 
@@ -270,6 +311,8 @@
     document.documentElement.appendChild(host);
     if (state.name === "bubble") gate.restore(state.utteranceId, state.ids);
     else gate.restore();
+    reading.visibilityChanged();
+    images.visibilityChanged();
     reportTab();
   }
 

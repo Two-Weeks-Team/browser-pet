@@ -142,6 +142,115 @@ $("save-name").addEventListener("click", async () => {
   $("name-result").textContent = r && r.ok ? "저장했어요." : "저장하지 못했어요.";
 });
 
+const memoryErrors = {
+  capture_excluded: "이 페이지는 저장할 수 없어요.",
+  bad_query: "검색어를 확인해 주세요.",
+  memory_unavailable: "기억 저장소를 열 수 없어요. 키체인을 확인한 뒤 Mac 앱을 다시 열어 주세요.",
+  meaning_unavailable: "이 Mac의 의미 검색 모델을 열 수 없어요. 설치 상태를 확인해 주세요.",
+  meaning_indexing: "저장한 기억을 색인하고 있어요. 잠시 후 다시 검색해 주세요.",
+  core_disconnected: "코어에 연결되어 있지 않아요.",
+  memory_timeout: "응답이 늦어지고 있어요. 다시 시도해 주세요.",
+  history_permission: "먼저 이전 기록 권한을 허용해 주세요.",
+  history_failed: "이전 기록을 읽지 못했어요.",
+};
+
+$("save-page").addEventListener("click", async () => {
+  const button = $("save-page");
+  const status = $("save-page-result");
+  button.disabled = true;
+  status.textContent = "저장하는 중이에요.";
+  try {
+    const { id: windowId } = await chrome.windows.getCurrent();
+    const reply = await chrome.runtime.sendMessage({ type: "save_page", windowId });
+    status.textContent = reply?.type === "memory_saved"
+      ? "이 페이지를 저장했어요."
+      : memoryErrors[reply?.code] || "페이지를 저장하지 못했어요.";
+  } catch (_) {
+    status.textContent = "페이지를 저장하지 못했어요.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function deleteMemory(result, item, button) {
+  if (!window.confirm("이 기억을 모든 Chrome 프로필의 검색에서 삭제할까요?")) return;
+  button.disabled = true;
+  const status = $("memory-search-result");
+  try {
+    const reply = await chrome.runtime.sendMessage({
+      type: "delete_memory", page_id: result.id, url: result.url,
+    });
+    if (reply?.type === "memory_deleted") {
+      for (const candidate of $("memory-results").children) {
+        if (candidate.dataset.pageId === item.dataset.pageId) candidate.hidden = true;
+      }
+      status.textContent = "기억을 삭제했어요.";
+    } else {
+      status.textContent = memoryErrors[reply?.code] || "기억을 삭제하지 못했어요.";
+    }
+  } catch (_) {
+    status.textContent = "기억을 삭제하지 못했어요.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("memory-search").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("memory-search-button");
+  if (button.disabled) return;
+  const query = $("memory-query").value.trim();
+  const list = $("memory-results");
+  const status = $("memory-search-result");
+  list.replaceChildren();
+  if (!query) {
+    status.textContent = memoryErrors.bad_query;
+    return;
+  }
+  button.disabled = true;
+  status.textContent = "검색하는 중이에요.";
+  try {
+    const mode = $("memory-mode").value;
+    const reply = await chrome.runtime.sendMessage({ type: "search_memory", query, mode });
+    if (reply?.type !== "memory_results") {
+      status.textContent = memoryErrors[reply?.code] || "기억을 검색하지 못했어요.";
+      return;
+    }
+    for (const result of reply.results) {
+      const { links: [link] } = bubbleModel({ links: [result] });
+      if (!link) continue;
+      const item = document.createElement("li");
+      item.dataset.pageId = String(result.id);
+      const anchor = document.createElement("a");
+      anchor.href = link.url;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = link.title;
+      if (typeof result.jpeg === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(result.jpeg)) {
+        const thumbnail = document.createElement("img");
+        thumbnail.width = 96;
+        thumbnail.height = 72;
+        thumbnail.style.objectFit = "contain";
+        thumbnail.alt = typeof result.alt === "string" && result.alt ? result.alt : "기억 이미지";
+        thumbnail.src = `data:image/jpeg;base64,${result.jpeg}`;
+        anchor.prepend(thumbnail, " ");
+      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "기억 삭제";
+      remove.addEventListener("click", () => deleteMemory(result, item, remove));
+      item.append(anchor, " ", remove);
+      list.append(item);
+    }
+    const count = list.childElementCount;
+    status.textContent = count ? `${count}개를 찾았어요.` : "검색 결과가 없어요.";
+  } catch (_) {
+    status.textContent = "기억을 검색하지 못했어요.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $("refresh").addEventListener("click", refreshLog);
 
 $("history-perm").addEventListener("click", async () => {
@@ -156,6 +265,27 @@ $("history-perm").addEventListener("click", async () => {
     out.textContent = "오류: " + (e && e.message ? e.message : String(e));
     out.className = "bad";
     await chrome.storage.local.set({ history_permission_check: { error: String(e && e.message ? e.message : e), at: new Date().toISOString() } });
+  }
+});
+
+$("history-import").addEventListener("click", async () => {
+  const button = $("history-import");
+  const status = $("history-import-result");
+  button.disabled = true;
+  status.textContent = "최근 기록의 주소와 제목을 가져오는 중이에요.";
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: "import_history" });
+    if (reply?.type === "memory_imported") {
+      status.textContent = `새 기록 ${reply.added}개를 가져왔어요.`;
+    } else if (reply?.added) {
+      status.textContent = `${reply.added}개를 가져왔어요. 남은 기록을 가져오려면 다시 시도해 주세요.`;
+    } else {
+      status.textContent = memoryErrors[reply?.code] || "이전 기록을 가져오지 못했어요.";
+    }
+  } catch (_) {
+    status.textContent = "이전 기록을 가져오지 못했어요.";
+  } finally {
+    button.disabled = false;
   }
 });
 

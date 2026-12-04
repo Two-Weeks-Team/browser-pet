@@ -170,13 +170,13 @@ def _replaced_by_another(path: Path, h: Path) -> bool | OSError:
     return os.path.realpath(data["path"]) != os.path.realpath(_wrapper(h))
 
 
-def _put_back_unless_replaced(path: Path, aside: Path | None, h: Path, held: bool = False) -> bool:
+def _put_back_unless_replaced(path: Path, aside: Path | None, h: Path) -> bool:
     """Put the original back over what this install wrote, under the folder's lock. When an install for
     another data folder has written the manifest since (the folder was free between this install's steps),
     that one stays and the original goes, as that install had replaced it too: the files are as if this
     install had not run. Returns whether the original was put back; raises when whose it is cannot be told.
-    held: the caller already holds the folder's lock."""
-    with contextlib.nullcontext() if held else _sharing(path, h):
+    """
+    with _sharing(path, h):
         if path.name == f"{HOST_NAME}.json" and os.path.lexists(path):
             replaced = _replaced_by_another(path, h)
             if isinstance(replaced, OSError):
@@ -420,33 +420,51 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                     blocked.append(f"could not read {p} to tell whether the interrupted install left it ({owner})")
                 elif owner:
                     steps.append((p, None, "scratch"))
+        planned_files: dict[tuple[str, str], Path | None] = {}
         for path, aside in reversed(files):
             if done:
                 if aside is not None and os.path.lexists(aside):
                     steps.append((path, aside, "drop"))
-            elif aside is None:
-                # Planned even when the file is not there now: the same file under another name (a folder and a
-                # link to it) can come back with a put-back that runs first. Skipped then if it is still gone.
-                steps.append((path, aside, "remove"))
-                if os.path.lexists(path) and isinstance(owner := _written_here(path, h), OSError):
+                continue
+            # Two names for the same folder can appear in a journal. Use the result of
+            # the earlier undo step when deciding what the later step will see.
+            key = os.path.realpath(path.parent), path.name
+            current = planned_files[key] if key in planned_files else (path if os.path.lexists(path) else None)
+            if aside is None:
+                if current is None:
+                    continue
+                owner = _written_here(current, h)
+                if isinstance(owner, OSError):
                     blocked.append(f"could not read {path} to tell whether the interrupted install wrote it ({owner})")
+                elif owner:
+                    steps.append((path, None, "remove"))
+                    planned_files[key] = None
+                else:
+                    steps.append((path, None, "keep"))
             elif os.path.lexists(aside):
-                steps.append((path, aside, "put back"))
-                if path.name == f"{HOST_NAME}.json" and os.path.lexists(path) \
-                        and isinstance(why := _replaced_by_another(path, h), OSError):
-                    blocked.append(f"could not tell whether {path} is still what the interrupted install wrote ({why})")
-            elif not os.path.lexists(path):
+                replaced = _replaced_by_another(current, h) if current and path.name == f"{HOST_NAME}.json" else False
+                if isinstance(replaced, OSError):
+                    blocked.append(f"could not tell whether {path} is still what the interrupted install wrote ({replaced})")
+                elif replaced:
+                    steps.append((path, aside, "keep"))
+                else:
+                    steps.append((path, aside, "put back"))
+                    planned_files[key] = aside
+            elif current is None:
                 blocked.append(f"the original of {path} is gone: it is neither there nor at {aside}")
-        refilled = {os.path.realpath(p.parent) for p, _, step in steps if step == "put back"}
-        for path, _, step in steps:
-            if step == "remove" and not os.path.lexists(path) and os.path.realpath(path.parent) not in refilled:
-                continue  # nothing there, and nothing put back in that folder to bring it back
+        for path, aside, step in steps:
+            if step == "keep" and aside is None:
+                continue
             if not os.access(path.parent, os.W_OK | os.X_OK):
                 blocked.append(f"{path.parent}, the folder of {path}, cannot be changed")
         if blocked:
             raise RestoreError("; ".join(dict.fromkeys(blocked)) + f"; nothing was changed{record}")
         problems = []
+        failed_files: set[tuple[str, str]] = set()
         for path, aside, step in steps:
+            key = os.path.realpath(path.parent), path.name
+            if key in failed_files:
+                continue
             try:
                 if step == "scratch":
                     os.unlink(path)
@@ -455,24 +473,20 @@ def _recover(h: Path, report: Callable[[str], None] | None, relay_now: str | Non
                     os.unlink(aside)
                     say(f"finished an interrupted install: removed {aside}, the original of {path}")
                 elif step == "remove":
-                    # Its folder's lock is held: checked and removed with no install for another data folder between.
-                    if not os.path.lexists(path):
-                        continue
-                    owner = _written_here(path, h)
-                    if isinstance(owner, OSError):
-                        raise owner
-                    if owner:
-                        os.unlink(path)
-                    say(f"rolled back an interrupted install: removed {path}, which it had written" if owner else
-                        f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
+                    os.unlink(path)
+                    say(f"rolled back an interrupted install: removed {path}, which it had written")
+                elif step == "put back":
+                    _Undo._put_back(path, aside)
+                    say(f"rolled back an interrupted install: put back {path}")
+                elif aside is None:
+                    say(f"rolled back an interrupted install: kept {path}: it does not point at {_wrapper(h)}, "
                         "so another install has written it since")
                 else:
-                    if _put_back_unless_replaced(path, aside, h, held=True):
-                        say(f"rolled back an interrupted install: put back {path}")
-                    else:
-                        say(f"rolled back an interrupted install: kept {path}, which an install for another data "
-                            f"folder has written since, and removed the original it replaced ({aside})")
+                    os.unlink(aside)
+                    say(f"rolled back an interrupted install: kept {path}, which an install for another data "
+                        f"folder has written since, and removed the original it replaced ({aside})")
             except OSError as e:
+                failed_files.add(key)
                 if step == "put back":
                     problems.append(f"could not put back {path} ({e}); the original is kept at {aside}")
                 else:

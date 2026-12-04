@@ -10,16 +10,22 @@ import contextlib
 import fcntl
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlcipher3 import dbapi2
+
 from . import __version__
 from .arbiter import Candidate, Decision, Outcome, decide
-from .paths import db_path, device_id, last_good_soul_path, lock_path, socket_path, soul_path
+from .capture import capture_history, capture_images, capture_page, capture_reading
+from .meaning import MeaningIndex, MeaningIndexing, MeaningUnavailable
+from .memory import MemoryStore
+from .paths import db_path, device_id, last_good_soul_path, lock_path, memory_db_path, socket_path, soul_path
 from .protocol import MAX_FROM_EXTENSION, MAX_TO_EXTENSION, PROTOCOL, FrameTooLarge, encode, read_frame
 from .rules import Link, normalize_url
 from .soul import Soul, SoulError, ensure_soul, load_soul
@@ -138,13 +144,28 @@ def _row_json(r: LogRow) -> dict:
 
 class Core:
     def __init__(self, h: Path, *, defer_max_s: float, clock: Callable[[], datetime],
-                 typing_grace_s: float = TYPING_GRACE_S) -> None:
+                 typing_grace_s: float = TYPING_GRACE_S, memory_key: bytes | None = None) -> None:
         self.h = h
         self.clock = clock
         self.defer_max = timedelta(seconds=defer_max_s)
         self.typing_grace = timedelta(seconds=typing_grace_s)
         self.device_id = device_id(h)
-        self.store = Store(db_path(h))
+        memory_path = memory_db_path(h)
+        legacy = db_path(h)
+        self.memory: MemoryStore | None = None
+        if memory_key is not None:
+            try:
+                self.memory = MemoryStore(memory_path, memory_key)
+                self.store = self.memory.speech_store(legacy)
+            except (OSError, RuntimeError, ValueError, dbapi2.DatabaseError, sqlite3.DatabaseError) as error:
+                if self.memory is not None:
+                    self.memory.close()
+                    self.memory = None
+                print(f"core: memory store unavailable: {type(error).__name__}", file=sys.stderr)
+        if self.memory is None:
+            self.store = Store() if memory_path.exists() else Store(legacy)
+        model = Path(os.environ.get("MIB_EMBEDDING_MODEL_PATH") or h / "models" / "embeddinggemma-2-8bit")
+        self.meaning = MeaningIndex(self.memory, model) if self.memory is not None else None
         self.conns: set[Conn] = set()  # extension connections that said hello
         self.open_conns: set[Conn] = set()  # every open connection, closed on shutdown
         self.deferred: dict[str, list[Deferred]] = {}
@@ -232,6 +253,9 @@ class Core:
         return {
             "type": "status", "profiles": profiles, "soul_name": self.soul.name, "soul_version": self.soul.version,
             "soul_error": self.soul_error, "protocol": PROTOCOL, "version": __version__,
+            "memory_available": self.memory is not None,
+            "embedding_pending": self.memory.pending_embedding_count() if self.memory is not None else None,
+            "embedding_failed": self.memory.failed_embedding_count() if self.memory is not None else None,
         }
 
     # candidates
@@ -239,9 +263,17 @@ class Core:
         return self.store.log_decision(
             now=self.clock(), device_id=self.device_id, profile_id=c.profile_id, page_url=c.page_url, rule=c.rule,
             evidence_ids=c.evidence_ids, outcome=d.outcome.value, reason=d.reason, text=d.text, links=d.links,
+            memory_page_ids=c.memory_page_ids,
+        )
+
+    def _has_memory_sources(self, candidate: Candidate) -> bool:
+        return not candidate.memory_page_ids or (
+            self.memory is not None and self.memory.contains_pages(candidate.memory_page_ids)
         )
 
     async def process(self, c: Candidate, *, deadline: datetime | None = None) -> tuple[Decision, int | None]:
+        if not self._has_memory_sources(c):
+            return Decision(Outcome.DROP, "no_evidence"), None
         now = self.clock()
         if deadline is not None and deadline <= now:
             # A retry after the deadline (a tab closed before the next tick expired it) is stale.
@@ -292,6 +324,8 @@ class Core:
         for profile_id in list(self.deferred):
             keep = []
             for item in self.deferred[profile_id]:
+                if not self._has_memory_sources(item.candidate):
+                    continue
                 if item.deadline <= now:
                     self._log(item.candidate, Decision(Outcome.DROP, "stale"))
                 else:
@@ -375,6 +409,100 @@ class Core:
         await conn.send({"type": "cat_state", "tab_id": None, "state": "idle"})
         return True
 
+    async def _memory_reply(self, conn: Conn, kind: str, msg: dict) -> dict:
+        request = msg.get("req_id")
+        if not isinstance(request, str) or not 0 < len(request) <= 64:
+            return {"type": "memory_error", "code": "bad_request"}
+
+        def error(code: str) -> dict:
+            return {"type": "memory_error", "req_id": request, "code": code}
+
+        memory = self.memory
+        if memory is None:
+            return error("memory_unavailable")
+        try:
+            if kind == "save_page":
+                url, title, body = (msg.get(field) for field in ("url", "title", "body"))
+                if not all(isinstance(value, str) for value in (url, title, body)):
+                    return error("bad_capture")
+                page = capture_page(url, title, body)
+                if page is None:
+                    return error("capture_excluded")
+                reading = capture_reading(msg.get("reading"))
+                identifier = memory.save_page(
+                    page.url, page.title, page.body, conn.profile_id,
+                    reading=reading, recorded_at=self.clock(), images=capture_images(msg.get("images")),
+                )
+                if self.meaning is not None:
+                    self.meaning.wake()
+                return {"type": "memory_saved", "req_id": request, "page_id": identifier}
+
+            if kind == "import_history":
+                entries = msg.get("pages")
+                if not isinstance(entries, list) or len(entries) > 25:
+                    return error("bad_request")
+                pages = []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    url, title = entry.get("url"), entry.get("title")
+                    if isinstance(url, str) and isinstance(title, str) and (page := capture_history(url, title)):
+                        pages.append(page)
+                added = memory.import_history(pages, conn.profile_id)
+                if added and self.meaning is not None:
+                    self.meaning.wake()
+                return {"type": "memory_imported", "req_id": request, "added": added}
+
+            if kind == "delete_memory":
+                identifier, url = msg.get("page_id"), msg.get("url")
+                if type(identifier) is not int or not 0 < identifier <= SQLITE_INT_MAX or not isinstance(url, str):
+                    return error("bad_request")
+                memory.delete_page(identifier, url=url)
+                return {"type": "memory_deleted", "req_id": request, "page_id": identifier}
+
+            query = msg.get("query")
+            if not isinstance(query, str) or not 0 < len(query.strip()) <= 500:
+                return error("bad_query")
+            mode = msg.get("mode", "keyword")
+            if mode == "keyword":
+                hits = memory.search_keywords(query)
+            elif mode in ("meaning", "image") and self.meaning is not None:
+                hits = await self.meaning.search(query, images=mode == "image")
+            else:
+                return error("bad_request")
+            return {"type": "memory_results", "req_id": request, "results": [asdict(row) for row in hits]}
+        except MeaningUnavailable:
+            return error("meaning_unavailable")
+        except MeaningIndexing:
+            return error("meaning_indexing")
+        except dbapi2.DatabaseError:
+            return error("memory_unavailable")
+
+    async def _mention_reading(self, conn: Conn, tab: Tab) -> None:
+        memory = self.memory
+        if memory is None or capture_history(tab.url, "") is None:
+            return
+        previous = memory.previous_reading(tab.key)
+        if previous is not None:
+            await self.process(Candidate(
+                "revisit", conn.profile_id, tab.url, (f"visit:{previous.visit_id}",),
+                {
+                    "last_visit_at": previous.recorded_at, "profile_name": previous.profile_name,
+                    "dwell_seconds": previous.dwell_ms / 1000, "title": previous.title,
+                },
+                (previous.page_id,),
+            ))
+            return
+        if self.meaning is None:
+            return
+        related = await self.meaning.related(tab.key, self.clock() - timedelta(days=30))
+        if related is not None:
+            current_id, hits = related
+            await self.process(Candidate(
+                "related_pages", conn.profile_id, tab.url, tuple(f"page:{hit.id}" for hit in hits),
+                {"pages": [asdict(hit) for hit in hits]}, (current_id, *(hit.id for hit in hits)),
+            ))
+
     async def _dispatch(self, conn: Conn, kind: Any, msg: dict) -> None:
         if conn.client == "cli":
             if kind == "status":
@@ -392,7 +520,9 @@ class Core:
                 await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
             return
         # extension
-        if kind == "tab":
+        if kind in ("save_page", "search_memory", "delete_memory", "import_history"):
+            await conn.send(await self._memory_reply(conn, kind, msg))
+        elif kind == "tab":
             tab_id = msg.get("tab_id")
             url = str(msg.get("url") or "")
             key = normalize_url(url)
@@ -401,7 +531,10 @@ class Core:
             last_input = old.last_input if old is not None and old.key in (key, "") else None
             if msg.get("typing") is True:  # older extensions report a flag; treat it as one input now
                 last_input = self.clock()
-            conn.tabs[tab_id] = Tab(url, key, bool(msg.get("visible", True)), last_input)
+            tab = Tab(url, key, bool(msg.get("visible", True)), last_input)
+            conn.tabs[tab_id] = tab
+            if tab.visible and (old is None or old.key != key or not old.visible):
+                await self._mention_reading(conn, tab)
         elif kind == "input":
             tab_id = msg.get("tab_id")
             tab = conn.tabs.get(tab_id)
@@ -463,7 +596,12 @@ class Core:
             await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
 
     def close(self) -> None:
-        self.store.close()
+        if self.meaning is not None:
+            self.meaning.close()
+        if self.memory is not None:
+            self.memory.close()
+        else:
+            self.store.close()
 
 
 async def _every(interval: float, fn) -> None:
@@ -484,6 +622,7 @@ async def serve(
     typing_grace_s: float = TYPING_GRACE_S,
     ready: asyncio.Event | None = None,
     clock: Callable[[], datetime] = utc_now,
+    memory_key: bytes | None = None,
 ) -> None:
     h = Path(h)
     h.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -495,7 +634,8 @@ async def serve(
     try:
         with contextlib.suppress(FileNotFoundError):
             sock.unlink()  # stale socket from a core that died; we hold the lock, so it is not live
-        core = Core(h, defer_max_s=defer_max_s, clock=clock, typing_grace_s=typing_grace_s)
+        core = Core(h, defer_max_s=defer_max_s, clock=clock, typing_grace_s=typing_grace_s,
+                    memory_key=memory_key)
         old_umask = os.umask(0o177)
         try:
             server = await asyncio.start_unix_server(core.handle, path=str(sock))
@@ -509,6 +649,8 @@ async def serve(
             asyncio.create_task(_every(soul_poll_s, core.check_soul)),
             asyncio.create_task(_every(min(0.1, max(0.01, defer_max_s / 5)), core.tick)),
         ]
+        if core.meaning is not None:
+            tasks.append(asyncio.create_task(core.meaning.run()))
         try:
             async with server:
                 # Not serve_forever(): on cancel it waits for every connection to close by itself, so one idle
@@ -522,6 +664,7 @@ async def serve(
         finally:
             for t in tasks:
                 t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     finally:
         if server is not None:
             server.close()

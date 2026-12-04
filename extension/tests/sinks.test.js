@@ -28,7 +28,7 @@ test("manifest: MV3, history optional only, no incognito, fixed key", () => {
   assert.equal(m.permissions.includes("history"), false);
   assert.deepEqual(m.permissions, ["nativeMessaging", "storage", "sidePanel"]);
   assert.match(m.key, /^[A-Za-z0-9+/=]{300,}$/);
-  assert.equal(m.version, "0.1.0");
+  assert.match(m.version, /^\d+\.\d+\.\d+$/);
 });
 
 test("manifest: the typing script runs in every frame, the cat only in the top frame", () => {

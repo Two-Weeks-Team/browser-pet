@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from memex_in_browser import __version__
 from memex_in_browser.paths import db_path, socket_path, soul_path
 from memex_in_browser.protocol import MAX_FROM_EXTENSION, encode, read_frame
 from memex_in_browser.server import serve
@@ -115,7 +116,7 @@ async def connect(h):
 async def ext(h, profile_id, name=None, tabs=()):
     c = await connect(h)
     await c.send({"type": "hello", "client": "extension", "protocol": 1, "profile_id": profile_id,
-                  "profile_name": name or profile_id, "ext_version": "0.1.0"})
+                  "profile_name": name or profile_id, "ext_version": __version__})
     welcome = await c.recv_type("welcome")
     assert welcome["protocol"] == 1 and len(welcome["device_id"]) == 32
     for tab_id, url in tabs:
@@ -181,7 +182,7 @@ async def test_three_profiles_distinct(core):
 async def test_status_fields(core):
     st = await status(core)
     assert st["soul_name"] == "보리" and st["soul_error"] is None and st["protocol"] == 1
-    assert st["version"] == "0.1.0" and len(st["soul_version"]) == 12
+    assert st["version"] == __version__ and len(st["soul_version"]) == 12
 
 
 async def test_inject_delivers_speak_to_matching_tab(core):
@@ -791,3 +792,213 @@ async def test_get_log_with_a_long_title_returns_every_row(core):
     assert [r["id"] for r in reply["rows"]] == [long["utterance_id"], first["utterance_id"]]
     assert "truncated" not in reply
     await a.close()
+
+
+MEMORY_KEY = b"m" * 32
+
+
+async def test_extension_saves_a_page_and_finds_it_after_core_restart(tmp_home):
+    url = "https://fixture.test/reading/lease/"
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({
+                "type": "save_page", "req_id": "save", "url": url,
+                "title": "한국어 임대차 합성 문서", "body": "계약 갱신을 확인하는 샘플입니다.",
+            })
+            reply = await client.recv_type("memory_saved")
+            assert reply["req_id"] == "save"
+            page_id = reply["page_id"]
+        finally:
+            await client.close()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "search-profile")
+        try:
+            await client.send({"type": "search_memory", "req_id": "find", "query": "계약 갱신"})
+            reply = await client.recv_type("memory_results")
+            assert reply == {
+                "type": "memory_results", "req_id": "find",
+                "results": [{"id": page_id, "title": "한국어 임대차 합성 문서", "url": url}],
+            }
+        finally:
+            await client.close()
+
+
+@pytest.mark.parametrize(("url", "body"), [
+    ("http://127.0.0.1:8765/private", "private address"),
+    ("https://www.youtube.com/results?search_query=hiddenfixture", "search term"),
+    ("https://example.test/index#q=hiddenfixture", "search fragment"),
+    ("https://example.test/i#/results?q=hiddenfixture", "search route"),
+    ("https://example.test/page?access_token=fake-test", "credential in URL"),
+    ("https://example.test/page", "-----BEGIN PRIVATE KEY----- fixture"),
+    ("https://example.test/page", "AKIA" + "A" * 16),
+    ("https://example.test/page", "ghp_" + "a" * 30),
+    ("https://example.test/page", "sk-proj-" + "b" * 30),
+    ("https://example.test/page", "eyJabcdefghi.eyJ" + "X" * 12 + "." + "Y" * 20),
+    *[(f"https://{host}/reading", "private domain") for host in (
+        "bankofamerica.com", "chase.com", "wellsfargo.com", "citi.com", "kbfg.com",
+        "kbstar.com", "shinhan.com", "wooribank.com", "hanabank.com", "kakaobank.com",
+        "tossbank.com", "nhbank.com", "paypal.com", "fidelity.com", "schwab.com",
+        "vanguard.com", "mayoclinic.org", "mychart.com", "nhs.uk", "hira.or.kr",
+    )],
+])
+async def test_extension_capture_exclusions_never_echo_candidate(tmp_home, url, body):
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({
+                "type": "save_page", "req_id": "excluded", "url": url,
+                "title": "QUARANTINEFIXTURE", "body": body,
+            })
+            reply = await client.recv_type("memory_error")
+            assert reply == {"type": "memory_error", "req_id": "excluded", "code": "capture_excluded"}
+            await client.send({"type": "search_memory", "req_id": "find", "query": "QUARANTINEFIXTURE"})
+            assert (await client.recv_type("memory_results"))["results"] == []
+        finally:
+            await client.close()
+
+
+async def test_memory_requests_without_a_key_report_unavailable(core):
+    client = await ext(core, "capture-profile")
+    try:
+        await client.send({"type": "search_memory", "req_id": "locked", "query": "example"})
+        assert await client.recv_type("memory_error") == {
+            "type": "memory_error", "req_id": "locked", "code": "memory_unavailable",
+        }
+    finally:
+        await client.close()
+
+
+def test_cli_rejects_a_short_memory_key_before_creating_a_store(tmp_home):
+    result = subprocess.run(
+        [*CORE, "run", "--memory-key-stdin"],
+        env={**os.environ, "MIB_HOME": str(tmp_home)},
+        input=b"x" * 31, capture_output=True, timeout=4,
+    )
+    assert result.returncode == 2
+    assert b"expected a 32-byte memory key" in result.stderr
+    assert not (tmp_home / "memory.sqlite3").exists()
+
+
+async def test_extension_deletes_saved_page_for_all_profiles_and_after_restart(tmp_home):
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        a = await ext(home, "capture-profile")
+        b = await ext(home, "search-profile")
+        try:
+            await a.send({
+                "type": "save_page", "req_id": "save", "url": "https://fixture.test/retention/",
+                "title": "계약갱신", "body": "삭제 후 검색에서 사라지는 문서",
+            })
+            identifier = (await a.recv_type("memory_saved"))["page_id"]
+            await b.send({"type": "delete_memory", "req_id": "delete", "page_id": identifier,
+                          "url": "https://fixture.test/retention/"})
+            assert await b.recv_type("memory_deleted") == {
+                "type": "memory_deleted", "req_id": "delete", "page_id": identifier,
+            }
+        finally:
+            await a.close()
+            await b.close()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({"type": "search_memory", "req_id": "find", "query": "계약갱신"})
+            assert (await client.recv_type("memory_results"))["results"] == []
+        finally:
+            await client.close()
+
+
+async def test_history_import_excludes_search_and_preserves_saved_body(tmp_home):
+    good = "https://fixture.test/reading/lease/"
+    new = "https://fixture.test/reading/other/"
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({
+                "type": "save_page", "req_id": "save", "url": good,
+                "title": "Saved title", "body": "SearchableUniqueBody",
+            })
+            await client.recv_type("memory_saved")
+            await client.send({
+                "type": "import_history", "req_id": "import",
+                "pages": [
+                    {"url": good, "title": "Old title"},
+                    {"url": new, "title": "ImportedTitle", "body": "InjectedUniqueBody"},
+                    {"url": "https://youtube.com/results?search_query=secret", "title": "ExcludedUniqueTitle"},
+                ],
+            })
+            assert await client.recv_type("memory_imported") == {
+                "type": "memory_imported", "req_id": "import", "added": 1,
+            }
+            for query, expected in (
+                ("SearchableUniqueBody", [good]), ("ImportedTitle", [new]),
+                ("InjectedUniqueBody", []), ("ExcludedUniqueTitle", []),
+            ):
+                await client.send({"type": "search_memory", "req_id": "find", "query": query})
+                answer = await client.recv_type("memory_results")
+                assert [row["url"] for row in answer["results"]] == expected
+        finally:
+            await client.close()
+
+
+async def test_legacy_speech_log_moves_forward_without_modifying_the_original(tmp_home):
+    async with started(tmp_home) as home:
+        client = await ext(home, "legacy-profile")
+        try:
+            await cli(home, {"type": "inject", "candidate": revisit(profile="legacy-profile")}, "decision")
+            await client.send({"type": "get_log", "req_id": "before"})
+            previous = (await client.recv_type("log"))["rows"]
+        finally:
+            await client.close()
+    legacy = db_path(tmp_home)
+    original_bytes = legacy.read_bytes()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "legacy-profile")
+        try:
+            await client.send({"type": "get_log", "req_id": "after"})
+            assert (await client.recv_type("log"))["rows"] == previous
+            await cli(home, {
+                "type": "inject",
+                "candidate": revisit(page="https://encrypted-only.test/p", ev="new-1", profile="legacy-profile"),
+            }, "decision")
+        finally:
+            await client.close()
+
+    assert legacy.read_bytes() == original_bytes
+    with sqlite3.connect(legacy) as db:
+        assert db.execute("SELECT count(*) FROM utterance_log").fetchone() == (1,)
+    assert b"encrypted-only.test" not in (tmp_home / "memory.sqlite3").read_bytes()
+
+
+async def test_saved_reading_drives_revisit_and_deleting_source_removes_the_speech(tmp_home):
+    url = "https://fixture.test/reading/saved/"
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        a = await ext(home, "first-profile")
+        b = await ext(home, "other-profile")
+        try:
+            await a.send({
+                "type": "save_page", "req_id": "save", "url": url, "title": "지난 읽기",
+                "body": "보관한 합성 문서의 읽기 이력입니다.", "reading": {"dwell_ms": 120_000},
+            })
+            page = (await a.recv_type("memory_saved"))["page_id"]
+            await b.send({"type": "tab", "tab_id": 10, "url": url + "?utm_source=fixture", "visible": True})
+            speech = await b.recv_type("speak")
+            assert speech["rule"] == "revisit"
+            assert "first-profile" in speech["text"] and "2분" in speech["text"]
+            await b.send({"type": "get_log", "req_id": "before"})
+            assert len((await b.recv_type("log"))["rows"]) == 1
+            await a.send({"type": "delete_memory", "req_id": "delete", "page_id": page, "url": url})
+            await a.recv_type("memory_deleted")
+        finally:
+            await a.close()
+            await b.close()
+
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "other-profile")
+        try:
+            await client.send({"type": "get_log", "req_id": "after"})
+            assert (await client.recv_type("log"))["rows"] == []
+        finally:
+            await client.close()
