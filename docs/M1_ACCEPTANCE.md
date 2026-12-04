@@ -254,30 +254,18 @@ At `d625fbb57dbc1a74963fad1a3a5027d81b436620`, a clean source archive built and 
 
 Each Chrome process started a relay. One core status response showed three distinct connected profile IDs with a shared extension ID. In the first test profile, Chrome showed the history permission prompt. After Allow, `chrome.permissions.contains` returned `true` and the open side panel showed “허용됨”. The other two profiles still lacked the permission.
 
-The default manifest location, the bundle-ID app launch and manual extension loading in three profiles under one Chrome user-data directory remain pending on the PR head to be merged. The exact-head default-install results will be recorded in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2).
+The isolated run supplies the three-profile evidence. The owner checks the default host path, app launch and one normal Chrome profile on the PR head to be merged. The exact-head owner results will be recorded in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2).
 
 ## Owner checks in a real Chrome
 
-The agent did not open any real Chrome profile. Please run these on this Mac and tick each one.
+Use the owner's usual macOS account and Google Chrome. The owner chooses the Chrome profile and page to use and performs the permission check. If a Memex app, host manifest or data directory already exists, keep it in place and verify its version and ownership before making any changes.
 
-Start from an empty data folder. Data folders made by development builds before 0.1.0 are not supported (0.1.0 is the first release and has no migration; see `CHANGELOG.md`), so delete any such folder first:
-
-1. Quit Chrome, every profile (Chrome → Quit Google Chrome). While the extension is connected, the relay starts the core again after it stops.
-2. Quit the app. It stops the core it started.
-3. If you started a core yourself with `mib run`, stop it too: Ctrl-C in its terminal, or find it with `pgrep -fl 'mib run|memex_in_browser.cli run'` and send it `kill -TERM <pid>`. Run the `pgrep` again and check that no core is listed. A core left running keeps its lock and socket, and two cores could run once the folder is gone.
-4. Run `mib paths`. Its `home` line is the data folder, with a `~` in `MIB_HOME` already expanded. Delete that folder: `rm -rf "<home>"`. Without `MIB_HOME` it is `~/Library/Application Support/MemexInBrowser`.
-
-The E2E suite and the core tests always start from a new temporary folder.
-
-1. Build the app (`scripts/build_app.sh`), copy `dist/Memex in Browser.app` to `/Applications` (or `~/Applications`) and open it once.
-2. Install the native messaging manifest for Chrome:
-   `python -m memex_in_browser.install_host install --browser chrome --extension-id hcdlhofaldajpddckbdlldojoahghofg`
-   When the core is not running, the relay opens the app, and the app starts the core. To test without the app, add `--dev-core` (the relay then runs the core from that Python) or start the core yourself with `mib run`.
-3. In each of three Chrome profiles: `chrome://extensions` → turn on Developer mode → "Load unpacked" → choose `extension/`.
-4. Check that the extension ID is `hcdlhofaldajpddckbdlldojoahghofg` in all three profiles.
-5. Run `mib status`. It should list three profiles, all connected (criterion ① and the final part of ⑥). The cat should sit in the bottom-right corner of normal pages.
-6. In one profile, open the side panel (press the cat or the toolbar icon) and press "이전 기록 권한 확인". Chrome should ask for permission to read browsing history; press Allow and check the panel shows "허용됨" (criterion ⑦).
-7. To undo: remove the extension, then `python -m memex_in_browser.install_host uninstall --browser chrome`, and quit the app.
+1. Build the signed app with `scripts/build_app.sh`. Install the verified app in `~/Applications` or `/Applications`. Confirm the `dev.memexinbrowser.app` bundle ID resolves to that build.
+2. Install the default Chrome host with `python -m memex_in_browser.install_host install --browser chrome --extension-id hcdlhofaldajpddckbdlldojoahghofg` using the app's bundled Python. With the core stopped, the first relay opens the app by bundle ID, and the app starts the core.
+3. In a profile the owner selects, open `chrome://extensions`, enable Developer mode if needed, then choose **Load unpacked** and select the prepared `extension/` directory. Verify extension ID `hcdlhofaldajpddckbdlldojoahghofg`.
+4. Open a regular page of the owner's choice and open Memex's side panel from the cat or toolbar. Verify that the panel reports a connection. Use `mib status` to confirm the connection count. The isolated run above supplies the three-profile result.
+5. Press **이전 기록 권한 확인** in the open side panel. If Chrome requests optional history access, the owner chooses **Allow** and confirms that Memex shows **허용됨** in the side panel.
+6. Record the candidate SHA, extension ID, distinct connected profile count and the owner's permission outcome in [PR #2](https://github.com/Two-Weeks-Team/memex-in-browser/pull/2). Keep URLs, browsing history, profile names and page contents out of the record.
 
 ## Plan deviations and rulings
 

@@ -15,8 +15,4 @@ M1 "Soul": the cat, the core on this Mac and the speech rules in `soul.md`. The 
 
 ### Not supported
 
-- **Data folders made by development builds before 0.1.0 are not supported.** 0.1.0 is the first release, so it has no migration from earlier builds (their speech log, for example, keys duplicates differently). Delete such a folder and start empty. Quit Chrome first, every profile: while the extension is connected, the relay starts the core again after it stops. Then quit the Memex in Browser app, and stop any core you started yourself with `mib run` (`pgrep -fl 'mib run|memex_in_browser.cli run'` lists them; stop each with `kill -TERM <pid>` and check the list is empty). Then delete the folder that `mib paths` prints as `home` (a `~` in `MIB_HOME` is already expanded there). Without `MIB_HOME` it is:
-
-  ```sh
-  rm -rf ~/Library/Application\ Support/MemexInBrowser
-  ```
+- **Data folders made by development builds before 0.1.0 are not supported.** 0.1.0 is the first release, so it has no migration from earlier builds (their speech log, for example, keys duplicates differently). Preserve any existing data folder and leave it available for recovery. If it came from an earlier development build, keep it separate from the new installation before starting the app. `mib paths` reports the app's data folder. The default is `~/Library/Application Support/MemexInBrowser`.
