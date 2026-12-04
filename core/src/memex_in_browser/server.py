@@ -21,7 +21,7 @@ from sqlcipher3 import dbapi2
 
 from . import __version__
 from .arbiter import Candidate, Decision, Outcome, decide
-from .capture import capture_page
+from .capture import capture_history, capture_page
 from .meaning import MeaningIndex, MeaningIndexing, MeaningUnavailable
 from .memory import MemoryStore
 from .paths import db_path, device_id, last_good_soul_path, lock_path, memory_db_path, socket_path, soul_path
@@ -414,6 +414,22 @@ class Core:
                     self.meaning.wake()
                 return {"type": "memory_saved", "req_id": request, "page_id": identifier}
 
+            if kind == "import_history":
+                entries = msg.get("pages")
+                if not isinstance(entries, list) or len(entries) > 25:
+                    return error("bad_request")
+                pages = []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    url, title = entry.get("url"), entry.get("title")
+                    if isinstance(url, str) and isinstance(title, str) and (page := capture_history(url, title)):
+                        pages.append(page)
+                added = memory.import_history(pages, conn.profile_id)
+                if added and self.meaning is not None:
+                    self.meaning.wake()
+                return {"type": "memory_imported", "req_id": request, "added": added}
+
             if kind == "delete_memory":
                 identifier, url = msg.get("page_id"), msg.get("url")
                 if type(identifier) is not int or not 0 < identifier <= SQLITE_INT_MAX or not isinstance(url, str):
@@ -456,7 +472,7 @@ class Core:
                 await self._error(conn, "unknown_type", f"unknown message type {kind!r}")
             return
         # extension
-        if kind in ("save_page", "search_memory", "delete_memory"):
+        if kind in ("save_page", "search_memory", "delete_memory", "import_history"):
             await conn.send(await self._memory_reply(conn, kind, msg))
         elif kind == "tab":
             tab_id = msg.get("tab_id")

@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from sqlcipher3 import dbapi2
 
+from .capture import CapturedPage
 from .embeddings import DIMENSIONS
 
 SCHEMA_VERSION = 2
@@ -135,12 +136,31 @@ class MemoryStore:
                 "RETURNING id",
                 (url, title, body),
             ).fetchone()
-            self._db.execute(
-                "INSERT INTO page_profiles (page_id, profile_id) VALUES (?, ?) "
-                "ON CONFLICT (page_id, profile_id) DO NOTHING",
-                (page_id, profile_id),
-            )
+            self._record_profile(page_id, profile_id)
         return page_id
+
+    def _record_profile(self, page_id: int, profile_id: str) -> None:
+        self._db.execute(
+            "INSERT INTO page_profiles (page_id, profile_id) VALUES (?, ?) "
+            "ON CONFLICT (page_id, profile_id) DO NOTHING",
+            (page_id, profile_id),
+        )
+
+    def import_history(self, pages: list[CapturedPage], profile_id: str) -> int:
+        added = 0
+        with self._db:
+            for page in pages:
+                row = self._db.execute(
+                    "INSERT INTO pages (url, title, body) VALUES (?, ?, '') "
+                    "ON CONFLICT (url) DO NOTHING RETURNING id",
+                    (page.url, page.title),
+                ).fetchone()
+                if row is None:
+                    row = self._db.execute("SELECT id FROM pages WHERE url=?", (page.url,)).fetchone()
+                else:
+                    added += 1
+                self._record_profile(row[0], profile_id)
+        return added
 
     def search_keywords(self, query: str) -> list[MemoryHit]:
         terms = re.findall(r"[^\W_]+", query)[:16]

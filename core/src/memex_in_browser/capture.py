@@ -61,12 +61,22 @@ def _allowed_url(url: str) -> bool:
     return not _SEARCH_SEGMENTS.intersection(unquote(parts.path).lower().split("/"))
 
 
-def capture_page(url: str, title: str, body: str) -> CapturedPage | None:
-    url, title, body = url.strip(), title.strip(), body.strip()
-    if not (0 < len(url) <= MAX_URL and 0 < len(body) <= MAX_BODY and len(title) <= MAX_TITLE):
+def capture_history(url: str, title: str) -> CapturedPage | None:
+    url, title = url.strip(), title.strip()
+    if not (0 < len(url) <= MAX_URL and len(title) <= MAX_TITLE):
         return None
     if any(ch.isspace() or ord(ch) < 32 for ch in url) or "\\" in url:
         return None
-    if not _allowed_url(url) or any(_SECRET.search(value) for value in (unquote(url), title, body)):
+    if not _allowed_url(url) or _SECRET.search(unquote(url)) or _SECRET.search(title):
         return None
-    return CapturedPage(url, title or url, body)
+    return CapturedPage(url, title or url, "")
+
+
+def capture_page(url: str, title: str, body: str) -> CapturedPage | None:
+    body = body.strip()
+    if not 0 < len(body) <= MAX_BODY or _SECRET.search(body):
+        return None
+    history = capture_history(url, title)
+    if history is None:
+        return None
+    return CapturedPage(history.url, history.title, body)

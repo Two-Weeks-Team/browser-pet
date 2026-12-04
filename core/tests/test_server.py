@@ -893,3 +893,36 @@ async def test_extension_deletes_saved_page_for_all_profiles_and_after_restart(t
             assert (await client.recv_type("memory_results"))["results"] == []
         finally:
             await client.close()
+
+
+async def test_history_import_excludes_search_and_preserves_saved_body(tmp_home):
+    good = "https://fixture.test/reading/lease/"
+    new = "https://fixture.test/reading/other/"
+    async with started(tmp_home, memory_key=MEMORY_KEY) as home:
+        client = await ext(home, "capture-profile")
+        try:
+            await client.send({
+                "type": "save_page", "req_id": "save", "url": good,
+                "title": "Saved title", "body": "SearchableUniqueBody",
+            })
+            await client.recv_type("memory_saved")
+            await client.send({
+                "type": "import_history", "req_id": "import",
+                "pages": [
+                    {"url": good, "title": "Old title"},
+                    {"url": new, "title": "ImportedTitle", "body": "InjectedUniqueBody"},
+                    {"url": "https://youtube.com/results?search_query=secret", "title": "ExcludedUniqueTitle"},
+                ],
+            })
+            assert await client.recv_type("memory_imported") == {
+                "type": "memory_imported", "req_id": "import", "added": 1,
+            }
+            for query, expected in (
+                ("SearchableUniqueBody", [good]), ("ImportedTitle", [new]),
+                ("InjectedUniqueBody", []), ("ExcludedUniqueTitle", []),
+            ):
+                await client.send({"type": "search_memory", "req_id": "find", "query": query})
+                answer = await client.recv_type("memory_results")
+                assert [row["url"] for row in answer["results"]] == expected
+        finally:
+            await client.close()

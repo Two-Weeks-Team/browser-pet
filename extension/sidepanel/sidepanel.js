@@ -150,6 +150,8 @@ const memoryErrors = {
   meaning_indexing: "저장한 기억을 색인하고 있어요. 잠시 후 다시 검색해 주세요.",
   core_disconnected: "코어에 연결되어 있지 않아요.",
   memory_timeout: "응답이 늦어지고 있어요. 다시 시도해 주세요.",
+  history_permission: "먼저 이전 기록 권한을 허용해 주세요.",
+  history_failed: "이전 기록을 읽지 못했어요.",
 };
 
 $("save-page").addEventListener("click", async () => {
@@ -251,6 +253,27 @@ $("history-perm").addEventListener("click", async () => {
     out.textContent = "오류: " + (e && e.message ? e.message : String(e));
     out.className = "bad";
     await chrome.storage.local.set({ history_permission_check: { error: String(e && e.message ? e.message : e), at: new Date().toISOString() } });
+  }
+});
+
+$("history-import").addEventListener("click", async () => {
+  const button = $("history-import");
+  const status = $("history-import-result");
+  button.disabled = true;
+  status.textContent = "최근 기록의 주소와 제목을 가져오는 중이에요.";
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: "import_history" });
+    if (reply?.type === "memory_imported") {
+      status.textContent = `새 기록 ${reply.added}개를 가져왔어요.`;
+    } else if (reply?.added) {
+      status.textContent = `${reply.added}개를 가져왔어요. 남은 기록을 가져오려면 다시 시도해 주세요.`;
+    } else {
+      status.textContent = memoryErrors[reply?.code] || "이전 기록을 가져오지 못했어요.";
+    }
+  } catch (_) {
+    status.textContent = "이전 기록을 가져오지 못했어요.";
+  } finally {
+    button.disabled = false;
   }
 });
 

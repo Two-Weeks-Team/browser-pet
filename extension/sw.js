@@ -101,6 +101,7 @@ async function onCoreMessage(msg) {
     case "memory_saved":
     case "memory_results":
     case "memory_deleted":
+    case "memory_imported":
     case "memory_error": {
       const respond = pending.get(msg.req_id);
       if (respond) {
@@ -208,6 +209,29 @@ async function saveActivePage(windowId, respond) {
   }
 }
 
+async function importHistory() {
+  if (!await chrome.permissions.contains({ permissions: ["history"] })) {
+    return { type: "memory_error", code: "history_permission" };
+  }
+  const { hidden_sites: hiddenSites = [] } = await chrome.storage.local.get("hidden_sites");
+  const items = await chrome.history.search({ text: "", startTime: 0, maxResults: 1000 });
+  const pages = [];
+  for (const item of items) {
+    if (typeof item.url !== "string" || item.url.length > 4096) continue;
+    const url = new URL(item.url);
+    if (!["http:", "https:"].includes(url.protocol) || hiddenSites.includes(url.origin)) continue;
+    pages.push({ url: item.url, title: (item.title || "").slice(0, 300) });
+  }
+  let added = 0;
+  for (let index = 0; index < pages.length; index += 25) {
+    const batch = pages.slice(index, index + 25);
+    const reply = await new Promise((resolve) => requestMemory({ type: "import_history", pages: batch }, resolve));
+    if (reply.type !== "memory_imported") return { ...reply, added };
+    added += reply.added;
+  }
+  return { type: "memory_imported", added };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
   const tabId = sender.tab && sender.tab.id;
@@ -251,6 +275,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "delete_memory":
       if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
       requestMemory({ type: "delete_memory", page_id: msg.page_id, url: msg.url }, sendResponse);
+      return true;
+    case "import_history":
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      importHistory().then(sendResponse, () => sendResponse({ type: "memory_error", code: "history_failed" }));
       return true;
     case "get_log": {
       const req_id = `r${++reqSeq}`;
