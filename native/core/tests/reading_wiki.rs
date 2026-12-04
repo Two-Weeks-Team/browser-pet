@@ -102,3 +102,37 @@ fn retained_observations_rebuild_topics_and_wiki_resolves_every_source() {
     db.close().unwrap();
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn excludes_english_and_korean_health_and_finance_pages_as_sources() {
+    let path =
+        std::env::temp_dir().join(format!("mib-wiki-sensitive-{}.sqlite3", std::process::id()));
+    let db = open_memory(&path, &[b'w'; 32]).unwrap();
+    let examples = [
+        "Compare our mortgage rates before submitting the application.",
+        "The bank issued a new credit card to the customer.",
+        "Metformin dosage is usually increased slowly after the initial dose.",
+        "Check blood sugar levels every morning to track the result.",
+        "신용점수는 기관에서 매주 새로 산정하는 값입니다.",
+        "주택담보대출 신청을 하기 위해 서류를 제출합니다.",
+        "혈압약은 일반 의약품과 복용 시점이 다를 수 있습니다.",
+        "내일 오전에 병원에 들러 검사 결과를 확인합니다.",
+    ];
+    for (index, body) in examples.into_iter().enumerate() {
+        let id = index as i64 + 1;
+        db.execute(
+            "INSERT INTO pages(id,url,title,body) VALUES (?1,?2,'Review fixture',?3)",
+            (id, format!("https://public.example/review/{id}"), body),
+        )
+        .unwrap();
+        db.execute("INSERT INTO page_visits(page_id,profile_id,recorded_at,reading) VALUES(?1,'a','2026-12-01','{}')",
+                   [id]).unwrap();
+        assert!(
+            wiki::candidates(&db, &format!("page:{id}"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    db.close().unwrap();
+    std::fs::remove_file(path).unwrap();
+}

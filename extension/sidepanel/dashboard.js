@@ -172,6 +172,35 @@ async function loadDashboard() {
   }
 }
 
+const recording = get("youtube-recording");
+const preferences = get("youtube-preferences");
+chrome.storage.local.get("youtube_recording").then((saved) => {
+  recording.checked = saved.youtube_recording === true;
+}).catch(() => {});
+
+recording.addEventListener("change", async () => {
+  recording.disabled = true;
+  const enabled = recording.checked;
+  const reply = await chrome.runtime.sendMessage({ type: "set_youtube_recording", enabled }).catch(() => null);
+  if (!reply?.ok) recording.checked = !enabled;
+  preferences.textContent = reply?.ok
+    ? enabled ? "다음에 여는 YouTube 페이지부터 기록해요." : "이 프로필의 새 기록 수집을 껐어요."
+    : "기록 수집 설정을 저장하지 못했어요.";
+  recording.disabled = false;
+});
+
+const clear = get("youtube-clear");
+clear.addEventListener("click", async () => {
+  if (!window.confirm("이 Chrome 프로필의 YouTube 기록을 지울까요?")) return;
+  clear.disabled = true;
+  const reply = await chrome.runtime.sendMessage({ type: "clear_youtube" }).catch(() => null);
+  recording.checked = (await chrome.storage.local.get("youtube_recording").catch(() => ({}))).youtube_recording === true;
+  preferences.textContent = reply?.type === "youtube_cleared"
+    ? "이 프로필의 YouTube 기록을 지웠어요." : "기록을 지우지 못했어요.";
+  if (reply?.type === "youtube_cleared") await loadDashboard();
+  clear.disabled = false;
+});
+
 refresh.addEventListener("click", loadDashboard);
 document.addEventListener("mib-memory-deleted", () => {
   if (!get("dashboard-views").hidden) void loadDashboard();

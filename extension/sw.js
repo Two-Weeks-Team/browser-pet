@@ -29,6 +29,7 @@ function loadReadingRules() {
 }
 const pending = new Map(); // req_id -> sendResponse
 const feedQueue = [];
+let feedWork = Promise.resolve();
 const tabs = new Map(); // tab_id -> last tab message (re-sent after reconnect)
 
 const profiles = createProfileStore(chrome.storage.local);
@@ -99,7 +100,14 @@ async function onCoreMessage(msg) {
       lastError = null;
       publishStatus();
       for (const m of tabs.values()) send(m);
-      while (feedQueue.length && send(feedQueue[0])) feedQueue.shift();
+      feedWork = feedWork.then(async () => {
+        const options = await chrome.storage.local.get(["youtube_recording", "hidden_sites"]);
+        if (options.youtube_recording !== true || (options.hidden_sites || []).includes("https://www.youtube.com")) {
+          feedQueue.length = 0;
+          return;
+        }
+        while (feedQueue.length && send(feedQueue[0])) feedQueue.shift();
+      }).catch(() => {});
       await toAllTabs({ type: "resync" });
       break;
     case "speak":
@@ -117,6 +125,7 @@ async function onCoreMessage(msg) {
     case "memory_imported":
     case "memory_dashboard":
     case "wiki_built":
+    case "youtube_cleared":
     case "memory_error": {
       const respond = pending.get(msg.req_id);
       if (respond) {
@@ -309,12 +318,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const homeKinds = ["health", "impression", "recommendation"];
       if (!(page.pathname === "/" && homeKinds.includes(event.kind))
           && !(page.pathname === "/results" && event.kind === "search")) return false;
-      const message = { type: "youtube_feed_event", event };
-      if (!connected || !send(message)) {
-        feedQueue.push(message);
-        if (feedQueue.length > 100) feedQueue.shift();
-      }
+      feedWork = feedWork.then(async () => {
+        const options = await chrome.storage.local.get(["youtube_recording", "hidden_sites"]);
+        if (options.youtube_recording !== true || (options.hidden_sites || []).includes(page.origin)) return;
+        const message = { type: "youtube_feed_event", event };
+        if (!connected || !send(message)) {
+          feedQueue.push(message);
+          if (feedQueue.length > 100) feedQueue.shift();
+        }
+      }).catch(() => {});
       return false;
+    }
+    case "set_youtube_recording":
+    case "clear_youtube": {
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      feedWork = feedWork.then(async () => {
+        const enabled = msg.type === "set_youtube_recording" && msg.enabled === true;
+        await chrome.storage.local.set({ youtube_recording: enabled });
+        if (!enabled) feedQueue.length = 0;
+        if (msg.type === "clear_youtube") requestMemory({ type: "clear_youtube" }, sendResponse);
+        else sendResponse({ ok: true });
+      }).catch(() => sendResponse({ ok: false }));
+      return true;
     }
     case "memory_dashboard":
       if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;

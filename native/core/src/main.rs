@@ -43,6 +43,7 @@ impl Core {
             "protocol": PROTOCOL, "version": VERSION,
             "memory_available": self.memory.is_some(),
             "embedding_pending": self.memory.as_ref().and_then(|memory| memory.pending_count().ok()),
+            "embedding_failed": self.memory.as_ref().and_then(|memory| memory.failed_count().ok()),
         })
     }
 
@@ -165,6 +166,10 @@ impl Core {
                     _ => error("bad_request"),
                 }
             }
+            "clear_youtube" => match feed::clear_profile(memory.writer(), profile) {
+                Ok(removed) => json!({"type":"youtube_cleared","req_id":request,"removed":removed}),
+                Err(_) => error("memory_unavailable"),
+            },
             "import_history" => {
                 let Some(items) = message["pages"]
                     .as_array()
@@ -640,9 +645,8 @@ fn extension_roundtrip(
                 }
                 None
             }
-            "save_page" | "search_memory" | "delete_memory" | "import_history" => {
-                Some(shared.memory_reply(profile, kind, &message))
-            }
+            "save_page" | "search_memory" | "delete_memory" | "import_history"
+            | "clear_youtube" => Some(shared.memory_reply(profile, kind, &message)),
             "tab" => {
                 let page = shared.speech.tab(peer, &message);
                 drop(shared);

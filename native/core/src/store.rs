@@ -138,6 +138,15 @@ impl MemoryStore {
         )
     }
 
+    pub fn failed_count(&self) -> rusqlite::Result<i64> {
+        self.db.query_row(
+            "SELECT (SELECT count(*) FROM pages WHERE embedding_failed=1) +
+                    (SELECT count(*) FROM page_images WHERE embedding_failed=1)",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     pub fn next_pending(&self) -> rusqlite::Result<Option<Pending>> {
         if let Some(text) = self.db.query_row(
             "SELECT id,title,body FROM pages WHERE embedding IS NULL AND embedding_failed=0 ORDER BY id LIMIT 1",

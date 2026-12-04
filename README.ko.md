@@ -27,7 +27,7 @@ Chrome에서 읽은 것을 Mac에 저장하는 개인 메모리입니다. 페이
 
 사이드 패널에서 페이지를 저장한 뒤 대시보드를 열면 읽기 주제와 출처, 날짜별 방문 횟수, 프로필별 비중을 볼 수 있습니다. 주제를 선택해 Mac에서 위키를 생성할 수 있습니다. 각 문장에 원문 링크가 붙으며 위키는 Markdown으로 저장할 수 있습니다.
 
-YouTube 비교는 화면에 보인 추천, 추천에서 누른 영상, 검색 결과에서 누른 영상을 집계합니다. 기록이 7일 쌓이면 비교표를 볼 수 있습니다. 영상 ID, 주제 분류, 유입 경로, 시각, Chrome 프로필을 저장합니다. 추천에서 누른 경우 해당 노출 ID도 같이 저장합니다. 검색어는 저장 대상에서 제외합니다.
+기록할 Chrome 프로필마다 대시보드에서 YouTube 수집을 켭니다. 같은 화면에서 해당 프로필의 YouTube 기록을 삭제할 수 있습니다. YouTube 비교는 화면에 보인 추천, 추천에서 누른 영상, 검색 결과에서 누른 영상을 집계합니다. 기록이 7일 쌓이면 비교표를 볼 수 있습니다. 영상 ID, 주제 분류, 유입 경로, 시각, Chrome 프로필을 저장합니다. 추천에서 누른 경우 해당 노출 ID도 같이 저장합니다. 검색어는 저장 대상에서 제외합니다.
 
 Apple Silicon 개발 환경에서 Xcode와 Metal Toolchain, Rust, `wasm-bindgen-cli` 0.2.130을 준비한 뒤 `scripts/build_app.sh`로 Mac 앱과 Chrome WebAssembly 파일을 빌드할 수 있습니다. 모델 두 개를 내려받으려면 `scripts/install_models.sh`를 실행합니다.
 기존 개발용 설치를 갱신하려면 이전 앱을 종료하고 새 앱의 Rust 릴레이를 등록합니다. v0.2.0에서 같은 데이터 폴더를 사용한 등록도 갱신합니다.
@@ -37,7 +37,7 @@ app="$PWD/dist/Memex in Browser.app"
 "$app/Contents/MacOS/mib-relay" install-host --app "$app"
 ```
 
-그다음 `chrome://extensions`의 개발자 모드에서 빌드한 `extension` 폴더를 로드합니다. [지원 환경과 설치 마일스톤](docs/ROADMAP.md)
+빌드가 `extension/generated/reading_rules_bg.wasm`을 생성했는지 확인합니다. 그다음 `chrome://extensions`의 개발자 모드에서 빌드한 `extension` 폴더를 로드합니다. [지원 환경과 설치 마일스톤](docs/ROADMAP.md)
 
 ## 문서
 

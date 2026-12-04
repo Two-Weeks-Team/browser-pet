@@ -122,7 +122,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 ## M2b Memory: wiki, feed record, dashboard — 0.3.0
 
-**Scope.** Topic grouping, wiki writing with a source-link check, YouTube impression and click recording, video topics and source categories for visits from search results, the four dashboard views (topic flow, wiki topics, YouTube comparison, share by profile), and the Wiki updated and Feed result rules. The Mac app runs the pinned open-weight wiki model locally. Model setup downloads its verified files before use. Wiki generation stays on the Mac.
+**Scope.** Topic grouping, wiki writing with a source-link check, opt-in YouTube impression and click recording with per-profile deletion, video topics and source categories for visits from search results, the four dashboard views (topic flow, wiki topics, YouTube comparison, share by profile), and the Wiki updated and Feed result rules. The Mac app runs the pinned open-weight wiki model locally. Model setup downloads its verified files before use. Wiki generation stays on the Mac.
 
 **Exit criteria**
 

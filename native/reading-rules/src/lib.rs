@@ -91,32 +91,51 @@ fn quote_query(output: &mut String, text: &str) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn normalize_url(address: &str) -> Option<String> {
-    let mut address = Url::parse(address.trim()).ok()?;
-    if !matches!(address.scheme(), "http" | "https") || !address.has_host() {
+    let (scheme, target) = address.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
         return None;
     }
-    let mut query: Vec<_> = address
-        .query_pairs()
+    // Keep the M2a canonical spelling for paths and host names. The encrypted
+    // deletion markers hash this exact spelling, including unescaped Unicode.
+    let authority_end = target.find(['/', '?', '#']).unwrap_or(target.len());
+    let authority = target[..authority_end].rsplit('@').next()?.to_lowercase();
+    let (host, port) = if let Some(literal) = authority.strip_prefix('[') {
+        let end = literal.find(']')? + 2;
+        (
+            &authority[..end],
+            authority[end..].strip_prefix(':').unwrap_or_default(),
+        )
+    } else {
+        authority.split_once(':').unwrap_or((&authority, ""))
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = (!port.is_empty())
+        .then(|| port.parse::<u16>().ok())
+        .flatten();
+    let rest = target[authority_end..].split('#').next()?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let path = path.trim_end_matches('/');
+    let mut query: Vec<_> = form_urlencoded::parse(query.as_bytes())
         .filter(|(key, _)| !tracking(key))
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
     query.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut canonical_query = String::new();
-    for (key, value) in query {
-        if !canonical_query.is_empty() {
-            canonical_query.push('&');
-        }
-        quote_query(&mut canonical_query, &key);
-        canonical_query.push('=');
-        quote_query(&mut canonical_query, &value);
+    let mut output = format!("{scheme}://{host}");
+    if let Some(port) =
+        port.filter(|port| !matches!((scheme.as_str(), port), ("http", 80) | ("https", 443)))
+    {
+        write!(output, ":{port}").expect("writing to a String cannot fail");
     }
-    let path = address.path().trim_end_matches('/').to_owned();
-    address.set_path(if path.is_empty() { "/" } else { &path });
-    address.set_username("").ok()?;
-    address.set_password(None).ok()?;
-    address.set_fragment(None);
-    address.set_query((!canonical_query.is_empty()).then_some(canonical_query.as_str()));
-    Some(address.into())
+    output.push_str(if path.is_empty() { "/" } else { path });
+    for (index, (key, value)) in query.into_iter().enumerate() {
+        output.push(if index == 0 { '?' } else { '&' });
+        quote_query(&mut output, &key);
+        output.push('=');
+        quote_query(&mut output, &value);
+    }
+    Some(output)
 }
 
 fn public_v4(address: Ipv4Addr) -> bool {
@@ -201,12 +220,18 @@ pub fn capture_allowed(address: &str, title: &str, body: &str) -> bool {
     {
         return false;
     }
+    let raw_target = address.split_once("://").map_or("", |(_, target)| target);
+    let raw_target = raw_target.split(['?', '#']).next().unwrap_or_default();
+    let raw_path = raw_target
+        .find('/')
+        .map_or("", |index| &raw_target[index..]);
     let fragment = percent_decode_str(url.fragment().unwrap_or("")).decode_utf8_lossy();
     let (fragment_path, fragment_query) =
         fragment.split_once('?').unwrap_or((&fragment, &fragment));
     !blocked_query(url.query().unwrap_or(""))
         && !blocked_query(fragment_query)
         && !blocked_path(&percent_decode_str(url.path()).decode_utf8_lossy())
+        && !blocked_path(&percent_decode_str(raw_path).decode_utf8_lossy())
         && !blocked_path(fragment_path)
         && !contains_secret(&percent_decode_str(address).decode_utf8_lossy())
         && !contains_secret(title)
@@ -223,6 +248,15 @@ mod tests {
             (
                 " HTTPS://Example.Test:443/Reading///?d=2&b=x+y&z=*&t=~&d=1&utm_campaign=test#section ",
                 "https://example.test/Reading?b=x+y&d=2&d=1&t=~&z=%2A",
+            ),
+            (
+                "https://ko.wikipedia.org/wiki/대한민국",
+                "https://ko.wikipedia.org/wiki/대한민국",
+            ),
+            ("https://문서.example/읽기/", "https://문서.example/읽기"),
+            (
+                "https://example.test/a/../b/",
+                "https://example.test/a/../b",
             ),
             ("http://example.test:80", "http://example.test/"),
             (

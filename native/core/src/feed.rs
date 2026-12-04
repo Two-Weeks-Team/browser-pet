@@ -105,6 +105,17 @@ pub fn receive(db: &Connection, profile: &str, event: &Value, now: i64) -> rusql
     }
 }
 
+pub fn clear_profile(db: &mut Connection, profile: &str) -> rusqlite::Result<usize> {
+    let transaction = db.transaction()?;
+    let removed = transaction.execute("DELETE FROM feed_events WHERE profile_id=?1", [profile])?;
+    transaction.execute("DELETE FROM feed_health WHERE profile_id=?1", [profile])?;
+    if removed > 0 {
+        transaction.execute("DELETE FROM utterance_log WHERE rule='feed_ready'", [])?;
+    }
+    transaction.commit()?;
+    Ok(removed)
+}
+
 #[derive(Default, Serialize)]
 pub struct Counts {
     pub impression: u32,

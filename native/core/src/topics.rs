@@ -1,7 +1,7 @@
 use crate::store::DIMENSIONS;
 use rusqlite::Connection;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Source {
@@ -36,6 +36,42 @@ struct Group {
     centroid_seed: Option<[f32; DIMENSIONS]>,
 }
 
+const BANDS: usize = 8;
+const BAND_WIDTH: usize = 6;
+const EXEMPLARS_PER_BAND: usize = 8;
+
+fn signature(vector: &[f32; DIMENSIONS], band: usize) -> (usize, u8) {
+    let mut bits = 0;
+    for bit in 0..BAND_WIDTH {
+        let coordinate = (band * BAND_WIDTH + bit) * 5;
+        bits |= u8::from(vector[coordinate].is_sign_positive()) << bit;
+    }
+    (band, bits)
+}
+
+#[derive(Default)]
+struct Seeds(BTreeMap<(usize, u8), VecDeque<usize>>);
+
+impl Seeds {
+    fn close_to(&self, vector: &[f32; DIMENSIONS]) -> BTreeSet<usize> {
+        (0..BANDS)
+            .filter_map(|band| self.0.get(&signature(vector, band)))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    fn remember(&mut self, index: usize, vector: &[f32; DIMENSIONS]) {
+        for band in 0..BANDS {
+            let entries = self.0.entry(signature(vector, band)).or_default();
+            if entries.len() == EXEMPLARS_PER_BAND {
+                entries.pop_front();
+            }
+            entries.push_back(index);
+        }
+    }
+}
+
 fn vector(raw: &[u8]) -> Option<[f32; DIMENSIONS]> {
     if raw.len() != 4 * DIMENSIONS {
         return None;
@@ -60,6 +96,9 @@ fn similarity(left: &[f32; DIMENSIONS], right: &[f32; DIMENSIONS]) -> f32 {
 pub fn build(db: &Connection) -> rusqlite::Result<Projection> {
     const GROUP_SIMILARITY: f32 = 0.72;
     let mut groups = Vec::<Group>::new();
+    // A fixed set of recent exemplars per band bounds scoring even if every
+    // stored page has a different embedding. Page IDs determine replay order.
+    let mut seeds = Seeds::default();
     let mut profiles = BTreeMap::new();
     let mut pages = db.prepare(
         "SELECT p.id,p.title,p.url,p.embedding FROM pages p
@@ -86,11 +125,11 @@ pub fn build(db: &Connection) -> rusqlite::Result<Projection> {
     for row in rows {
         let (source, vector) = row?;
         let nearest = vector.as_ref().and_then(|vector| {
-            groups
-                .iter()
-                .enumerate()
-                .filter_map(|(index, group)| {
-                    let similarity = similarity(vector, group.centroid_seed.as_ref()?);
+            seeds
+                .close_to(vector)
+                .into_iter()
+                .filter_map(|index| {
+                    let similarity = similarity(vector, groups[index].centroid_seed.as_ref()?);
                     (similarity >= GROUP_SIMILARITY).then_some((index, similarity))
                 })
                 .max_by(|(left_id, left), (right_id, right)| {
@@ -100,6 +139,9 @@ pub fn build(db: &Connection) -> rusqlite::Result<Projection> {
         });
         let index = nearest.unwrap_or_else(|| {
             let index = groups.len();
+            if let Some(vector) = &vector {
+                seeds.remember(index, vector);
+            }
             groups.push(Group {
                 centroid_seed: vector,
                 topic: Topic {

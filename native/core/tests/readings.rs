@@ -59,3 +59,39 @@ fn one_rust_store_saves_reopens_and_deletes_canonical_readings() {
     drop(reopened);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn retirement_uses_the_m2a_unicode_url_key() {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    let home = std::env::temp_dir().join(format!("mib-unicode-tombstone-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let key = [b'h'; 32];
+    let mut store = MemoryStore::open(&home.join("memory.sqlite3"), key).unwrap();
+    for prior in [
+        "https://ko.wikipedia.org/wiki/대한민국",
+        "https://문서.example/읽기",
+    ] {
+        let mut hmac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+        hmac.update(b"memex-deleted-page:");
+        hmac.update(prior.as_bytes());
+        store
+            .connection()
+            .execute(
+                "INSERT INTO deleted_pages VALUES(?1)",
+                [hmac.finalize().into_bytes().as_slice()],
+            )
+            .unwrap();
+        let count = store
+            .import_history(
+                &[(format!("{prior}/?utm_source=new"), "synthetic".into())],
+                "a",
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    assert!(store.keywords("synthetic").unwrap().is_empty());
+    drop(store);
+    std::fs::remove_dir_all(home).unwrap();
+}

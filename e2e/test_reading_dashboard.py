@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import expect
 from sqlcipher3 import dbapi2
 
-from conftest import connected, start_core, wait
+from conftest import ARTIFACTS, connected, start_core, wait
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("MIB_E2E_NATIVE_CORE"), reason="set MIB_E2E_NATIVE_CORE to a built mib-core",
@@ -78,6 +78,23 @@ def test_youtube_impressions_clicks_and_dashboard(env):
     page = ctx.new_page()
     panel = panel_for(env, ctx)
     try:
+        load_dashboard(panel)
+        recording = panel.locator("#youtube-recording")
+        expect(recording).not_to_be_checked()
+        page.bring_to_front()
+        page.goto(f"{YOUTUBE}/?fixture=opt-out")
+        expect(page.get_by_role("link", name="Cooking recipe").first).to_be_visible()
+        recording.check()
+        expect(panel.locator("#youtube-preferences")).to_contain_text("다음에 여는")
+        worker = ctx.service_workers[0]
+        worker.evaluate("(origin) => chrome.storage.local.set({hidden_sites: [origin]})", YOUTUBE)
+        page.bring_to_front()
+        page.goto(f"{YOUTUBE}/?fixture=hidden")
+        expect(page.get_by_role("link", name="Cooking recipe").first).to_be_visible()
+        page.wait_for_timeout(500)
+        with encrypted(env) as db:
+            assert db.execute("SELECT count(*) FROM feed_events").fetchone() == (0,)
+        worker.evaluate("chrome.storage.local.remove('hidden_sites')")
         for index in range(20):
             state["load"] = index
             page.bring_to_front()
@@ -88,6 +105,8 @@ def test_youtube_impressions_clicks_and_dashboard(env):
             for card in range(3):
                 expect(cards.nth(card)).to_be_in_viewport(ratio=0.5)
             expect(cards.nth(3)).not_to_be_in_viewport()
+            if index == 0:
+                page.screenshot(path=ARTIFACTS / "youtube-fixture-visible.png")
             seen.extend(should_see)
             # Wait for recorded visibility before clicking, so a click alone cannot pass this assertion.
             def all_visible_recorded():
@@ -147,6 +166,7 @@ def test_youtube_impressions_clicks_and_dashboard(env):
         expect(panel.locator("#youtube-topics").get_by_role("row")).to_contain_text("음식")
         expect(panel.locator("#youtube-topics td").nth(1)).to_have_text("20")
         expect(panel.locator("#youtube-topics td").nth(2)).to_have_text("1")
+        panel.locator("#dashboard").screenshot(path=ARTIFACTS / "youtube-seven-day-comparison.png")
 
         state["broken"] = True
         page.bring_to_front()
@@ -158,11 +178,20 @@ def test_youtube_impressions_clicks_and_dashboard(env):
         assert wait(recorder_broken, 12)
         load_dashboard(panel)
         expect(panel.locator("#youtube-status")).to_contain_text("기록기가 화면의 추천 카드를 읽지 못했어요")
+        panel.locator("#dashboard").screenshot(path=ARTIFACTS / "youtube-selector-broken.png")
         with encrypted(env) as db:
             notice = db.execute(
                 "SELECT outcome, evidence_ids FROM utterance_log WHERE rule='feed_ready'"
             ).fetchone()
         assert notice and notice[0] == "bubble" and "feed:" in notice[1]
+        panel.once("dialog", lambda confirmation: confirmation.accept())
+        panel.locator("#youtube-clear").click()
+        expect(panel.locator("#youtube-preferences")).to_contain_text("기록을 지웠어요")
+        expect(recording).not_to_be_checked()
+        with encrypted(env) as db:
+            assert db.execute("SELECT count(*) FROM feed_events").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM feed_health").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM utterance_log WHERE rule='feed_ready'").fetchone() == (0,)
         print(f"YouTube fixture: {len(recorded)}/{len(seen)} visible, {len(paired)}/20 linked, one search click")
     finally:
         page.close()
@@ -211,6 +240,7 @@ def test_wiki_model_links_original_and_excludes_sensitive_pages(env):
         expect(panel.locator("#wiki-status")).to_contain_text("원문에 연결된 문장", timeout=90000)
         links = panel.locator("#wiki-topics a")
         assert 0 < links.count() <= 4
+        panel.locator("#dashboard").screenshot(path=ARTIFACTS / "wiki-source-links.png")
         for link in links.all():
             expect(link).to_have_attribute("href", root + "park")
         with ctx.expect_page() as opened:

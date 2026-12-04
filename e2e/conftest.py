@@ -334,6 +334,12 @@ def env():
                 capture_output=True, check=True, text=True,
             )
             e.nm_paths = [Path(line) for line in result.stdout.splitlines()]
+            # This fixture controls restarts and supplies its own test key. The separate
+            # app-launch acceptance uses the installed launch config as written.
+            config_path = h / "relay.json"
+            config = json.loads(config_path.read_text())
+            config["launch"] = []
+            config_path.write_text(json.dumps(config) + "\n")
         else:
             cleanup.callback(_keep_logs_and_uninstall, e, browsers, extra)
             e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
