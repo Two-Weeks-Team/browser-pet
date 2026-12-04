@@ -2,7 +2,7 @@
 
 ## What it is
 
-Memex in Browser is a Chrome extension and a Mac app. A small cat sits in the corner of the page; it is how the app talks to you. The Mac app keeps a record of what you read in Chrome, stores it on your Mac only, and uses that record for three things:
+Memex in Browser is a Chrome extension and a Mac app. A small cat in the corner of the page tells you when a memory is relevant. The app stores personal browsing memory on your Mac for three uses.
 
 1. **Find pages again.** Ask by meaning ("the article about lease contract clauses I read last week") and get the page back, whichever Chrome profile you read it in. Korean and English queries can find pages in either language.
 2. **A wiki about you.** Pages you spent time on are grouped by topic and written up as Markdown documents. Every sentence links to the page it came from. New pages update the documents.
@@ -15,17 +15,27 @@ The cat speaks only when the record gives it a concrete reason. Two examples:
 - "You read this page 5 days ago in your 'Work' profile, for 12 minutes."
 - "You read 3 pages on a similar subject last week." (with the three links)
 
-Later, Memex in Browser connects to the AI you already use (Claude Code, Codex, Gemini and others). That AI can read the record through MCP, and the extension can carry out read-only actions in the browser for it. Voice comes last.
+Later, Memex in Browser connects to the AI you already use (Claude Code, Codex, Gemini and others). That AI can read the record through MCP, and the extension can carry out read-only actions in the browser for it. Local voice adds another way to use the memory.
+
+## One memory for the Memex family
+
+The people and AI agents building Memex together are its first participants. The long-term goal is a shared memory of what we read together, discussed and decided. Over time, a group can return to its work, recognise each other's contributions and carry the relationship across different sessions and AI clients. This is what we mean by the Memex family.
+
+- **People and AI can contribute.** A shared record stores a decision, why it was made, its evidence and its next step. It shows who contributed it, who approved it and when. A person reviews what goes into the shared memory.
+- **Sharing is a choice.** People select what to share and see who can access it. Each contributor approves the inclusion of their words in a shared excerpt. Revocation stops future access through Memex. Recipients retain control over copies they already took outside Memex. People with permission can correct or delete shared records.
+- **The record carries the relationship forward.** A new session can retrieve a previous decision with its source. When the decision changes, members can see which version is current and how it came to change.
+
+Our first memory is the decision to [store the project's decisions now](decisions/0001-store-project-memory.md). The record captures the direction, rationale, source and next step. In M5a we import it and ask a fresh AI session to explain the decision from the stored record and continue the work. The [roadmap](ROADMAP.md#m5a-shared-project-memory--070) starts with one Mac and then tests the workflow across members.
 
 ## Principles
 
-- **Local only.** Capture, storage, embeddings, search, the wiki and the feed record never send anything off your Mac. No telemetry, no crash reports, no cloud embeddings, no silent fallback to a cloud model. Two exceptions: downloading model files on first run (no user data leaves), and AI connections you switch on yourself.
-- **Nothing to install besides the app and the extension.** The embedding model, the vector index and the keyword index run inside the Mac app. No separate server, database or runtime.
+- **Personal memory stays local.** Capture, storage, embeddings, search, the wiki and the feed record run on your Mac. Model setup downloads files. An enabled local client may read the granted scope through MCP. Each transfer to an external AI or to members requires a preview and approval of the exact payload and destination. The personal memory pipeline runs without telemetry, crash reporting or cloud inference.
+- **The personal memory pipeline runs in the app and extension.** The embedding model and both indexes run inside the Mac app. Shared memory has its own transport and access design in M5b.
 - **The cat needs evidence.** Every utterance carries the rule that produced it and the records it is based on (page, time, profile). No praise, no mood check-ins, no generic tips, no "the model found this interesting".
 - **One place decides when to speak.** All speech candidates go through a single arbiter that applies the caps (once per page, three per hour), defers while you are typing, and logs every decision, including the ones it dropped and why.
 - **You see what leaves.** AI connections are off by default, enabled per client and per tool, and every call is logged with what it returned.
 - **Page text is data, not instructions.** Text on a web page never triggers an action. Actions that change state (submitting a form, buying, posting) run only when you press the button each time.
-- **Build in order: soul, memory, harness, voice.** Each stage has to pass its exit criteria before the next starts ([roadmap](ROADMAP.md)).
+- **Verify each stage before moving on.** Soul, personal memory, harness and voice establish the foundation for shared project and family memory. Each stage has to pass its exit criteria before the next starts ([roadmap](ROADMAP.md)).
 
 ## What is recorded
 
@@ -52,23 +62,26 @@ Demand for plain automatic page capture is weak; similar extensions have very fe
 
 ## Who it is for
 
-People on Apple Silicon Macs with 16 GB of memory or more who read a lot in Chrome, often across several profiles, and want that reading to be searchable and summarised without sending it to a cloud service.
+The first product is for people on Apple Silicon Macs with 16 GB of memory or more who read across Chrome profiles and want to find and summarise what they read locally. Shared memory serves groups of people and their authorised AI collaborators who want to pick up work across sessions.
 
 ## Not in scope (through the harness stage)
 
-- Voice input and output (last stage).
+- Voice input and output (M4).
+- Shared project records and family membership (M5a and M5b).
 - Feeds other than YouTube (X, Reddit, Instagram) until one feed recorder is stable.
 - iPhone, iPad and Android.
 - Browsers other than Chrome, operating systems other than macOS, Intel Macs.
-- Merging records from several Macs. Every record carries a device ID now so this can be added later.
+- Sharing selected records across Macs. Device IDs preserve where records originated.
 - Re-downloading the text of pages from before installation. Imported history has URL and title only.
 - Screen recording, accessibility-tree capture, mail and calendar.
 
 ## What would count as failure, even if it runs
 
 - The cat speaks without evidence, or the same remark arrives from two code paths.
-- Any part of the memory layer sends user data off the Mac.
+- Personal browsing data leaves the Mac without explicit approval of the item and destination.
 - A record reaches an AI the user did not switch on, or reaches one without being logged.
+- A shared decision loses its source or contributor, or an unauthorised member can retrieve it.
+- A fresh session can only recover a shared decision from old chat context, or a revoked member can still read it from Memex.
 - Text from an excluded site is stored, or ends up summarised in a wiki sentence.
 - A wiki sentence without a source link.
 - Text written on a web page makes the extension or a connected AI act without the user's confirmation.

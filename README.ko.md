@@ -2,9 +2,9 @@
 
 [English](README.md)
 
-Chrome에서 읽은 것을 기억하는 메모리입니다. 기록은 이 Mac 안에만 둡니다. 페이지 구석의 작은 고양이가 그 기록이 지금 필요할 때 알려 줍니다.
+Chrome에서 읽은 것을 Mac에 저장하는 개인 메모리입니다. 페이지 구석의 작은 고양이가 그 기록이 지금 필요할 때 알려 줍니다. 후속 단계에서는 사람과 AI가 선택한 기록을 [하나의 공동 기억](docs/VISION.md#one-memory-for-the-memex-family)에 저장합니다.
 
-> **상태: 사전 알파.** 아직 설치할 수 있는 것이 없습니다. 지금 이 저장소에는 비전, 로드맵, 버전 관리 계획만 있습니다. 첫 코드는 [M1 소울](docs/ROADMAP.md#m1-soul--010)과 함께 올라옵니다.
+> **상태: 사전 알파.** [M1 소울](docs/ROADMAP.md#m1-soul--010)을 검토 중입니다. 첫 설치용 릴리스는 M2c에서 계획합니다.
 
 ## 하려는 일
 
@@ -19,7 +19,7 @@ Chrome에서 읽은 것을 기억하는 메모리입니다. 기록은 이 Mac �
 
 - **Chrome 확장**이 고양이를 그리고 페이지를 수집합니다.
 - **Mac 앱**이 모든 기록을 저장합니다. 임베딩 모델([EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2), MLX), 벡터 색인([Qdrant Edge](https://qdrant.tech/documentation/edge/)), 낱말 색인(SQLite FTS5)을 앱 프로세스 안에서 돌립니다. 따로 설치할 서버가 없고 TCP 포트도 열지 않습니다.
-- 기록은 Mac 밖으로 나가지 않습니다. 사용자의 AI(Claude Code, Codex, Gemini)를 MCP로 연결하는 기능은 뒤 단계에 들어갑니다. 기본은 꺼져 있고, 모든 호출을 기록합니다.
+- 개인 기억은 Mac에서 처리합니다. 후속 단계에서 MCP를 통한 선택적 AI 접근과 기록 공유가 추가됩니다. 외부 AI나 다른 구성원에게 기록을 보낼 때는 직접 승인합니다.
 
 필요한 것: 메모리 16 GB 이상의 Apple Silicon Mac, Google Chrome.
 

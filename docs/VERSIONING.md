@@ -18,6 +18,8 @@ The project follows [Semantic Versioning 2.0.0](https://semver.org/). Until 1.0.
 | M2c First installable release | 0.4.0 |
 | M3 Harness | 0.5.0 |
 | M4 Voice | 0.6.0 |
+| M5a Shared project memory | 0.7.0 |
+| M5b Family memory | 0.8.0 |
 
 Release candidates, when needed, are tagged `vX.Y.Z-rc.N`. Chrome's manifest `version` accepts only dot-separated integers, so a release candidate keeps `version` at `X.Y.Z` and puts the full string in `version_name`.
 
@@ -46,7 +48,7 @@ These change independently of the app version and are checked at runtime:
 ## Branches and pull requests
 
 - `main` always holds the latest passing state. Nobody commits to `main` directly.
-- **One pull request per stage.** A stage is developed on `milestone/<stage>` (for example `milestone/m1-soul`) and merged as a single pull request assigned to its GitHub milestone. The pull request description lists every exit criterion with the evidence that it passed (command, output, measurement, screenshot) and anything not verified.
+- **One pull request per stage.** A stage is developed on `milestone/<stage>` (for example `milestone/m1-soul`) and merged as a single pull request assigned to its GitHub milestone. Record each criterion, evidence and pending check in the pull request. Complete acceptance against the commit to be merged.
 - **Bug fixes are separate.** A fix goes on `fix/<short-name>` as its own small pull request with a regression test, and ships as a patch release.
 - Documentation-only changes that are not part of a stage (like the vision and roadmap) go on `docs/<short-name>`.
 - Pull requests are merged with a merge commit. Squash merges are not used, so the commit history inside a stage is kept.

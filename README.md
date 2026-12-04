@@ -2,9 +2,9 @@
 
 [한국어](README.ko.md)
 
-A memory of what you read in Chrome, kept on your Mac only. A small cat in the corner of the page tells you when that memory is relevant.
+A personal memory of what you read in Chrome, stored on your Mac. A small cat in the corner of the page tells you when that memory is relevant. Later stages let people and their AI collaborators save selected records in [one shared memory](docs/VISION.md#one-memory-for-the-memex-family).
 
-> **Status: pre-alpha.** Nothing is installable yet. This repository currently holds the vision, the roadmap and the versioning plan. The first code arrives with [M1 Soul](docs/ROADMAP.md#m1-soul--010).
+> **Status: pre-alpha.** [M1 Soul](docs/ROADMAP.md#m1-soul--010) is in review. The first installable release is planned for M2c.
 
 ## What it will do
 
@@ -19,7 +19,7 @@ Besides page text, it records clicks, which parts of a page were on screen and f
 
 - A **Chrome extension** draws the cat and captures pages.
 - A **Mac app** stores everything and runs the embedding model ([EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) on MLX), the vector index ([Qdrant Edge](https://qdrant.tech/documentation/edge/)) and the keyword index (SQLite FTS5) in its own process. There is no server to install and no TCP port.
-- Nothing from the memory leaves the Mac. Connecting your own AI (Claude Code, Codex, Gemini) over MCP comes in a later stage, off by default, with every call logged.
+- The personal memory pipeline runs on the Mac. Later stages add optional AI access through MCP and sharing of selected records. Transfers to external AIs and other members require explicit approval.
 
 Requirements: an Apple Silicon Mac with 16 GB of memory or more, and Google Chrome.
 
