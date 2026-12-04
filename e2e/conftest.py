@@ -321,15 +321,29 @@ def env():
         browsers = ("chromium", "chrome-for-testing") if NM_MODE in ("both", "browser") else ()
         extra = [e.user_data[n] / "NativeMessagingHosts" for n in PROFILES] if NM_MODE in ("both", "user-data") else []
         _refuse_existing_manifests(browsers)
-        cleanup.callback(_keep_logs_and_uninstall, e, browsers, extra)
-        e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
-                                  extra_dirs=extra, launch=())
-        if relay := os.environ.get("MIB_E2E_NATIVE_RELAY"):
-            relay = Path(relay).resolve(strict=True)
-            wrapper = h / "bin" / "mib-relay"
-            wrapper.write_text(
-                f'#!/bin/sh\nexport MIB_HOME={shlex.quote(str(h))}\nexec {shlex.quote(str(relay))} "$@"\n'
+        if native_app := os.environ.get("MIB_E2E_NATIVE_APP"):
+            app = Path(native_app).resolve(strict=True)
+            native_relay = app / "Contents/MacOS/mib-relay"
+            flags = [arg for directory in extra for arg in ("--manifest-dir", str(directory))]
+            assert flags and not browsers, "this fixture installs into the isolated Chrome directories"
+            cleanup.callback(
+                subprocess.run, [native_relay, "uninstall-host", "--home", str(h)], check=True
             )
+            result = subprocess.run(
+                [native_relay, "install-host", "--home", str(h), "--app", str(app), *flags],
+                capture_output=True, check=True, text=True,
+            )
+            e.nm_paths = [Path(line) for line in result.stdout.splitlines()]
+        else:
+            cleanup.callback(_keep_logs_and_uninstall, e, browsers, extra)
+            e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
+                                      extra_dirs=extra, launch=())
+            if relay := os.environ.get("MIB_E2E_NATIVE_RELAY"):
+                relay = Path(relay).resolve(strict=True)
+                wrapper = h / "bin" / "mib-relay"
+                wrapper.write_text(
+                    f'#!/bin/sh\nexport MIB_HOME={shlex.quote(str(h))}\nexec {shlex.quote(str(relay))} "$@"\n'
+                )
 
         pw = sync_playwright().start()
         cleanup.callback(pw.stop)

@@ -111,7 +111,7 @@
     } else if (location.pathname === "/results") {
       const card = anchor.closest("ytd-video-renderer, yt-lockup-view-model") || anchor;
       const item = entry(card, anchor);
-      if (item) send({ kind: "search", event_id: crypto.randomUUID(), ...item });
+      if (item?.video_id === id) send({ kind: "search", event_id: crypto.randomUUID(), ...item });
     }
   }, true);
 

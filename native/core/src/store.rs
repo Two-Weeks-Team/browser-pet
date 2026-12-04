@@ -317,14 +317,11 @@ impl MemoryStore {
             let identifier = row.get::<_, i64>(0)?;
             let blob = row.get_ref(1)?.as_blob()?;
             let score = blob
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .zip(query)
-                .map(|(bytes, query)| {
-                    let value = f32::from_le_bytes(
-                        bytes.try_into().expect("stored floats occupy four bytes"),
-                    );
-                    value * query
-                })
+                .map(|(bytes, query)| f32::from_le_bytes(*bytes) * query)
                 .sum::<f32>();
             if !score.is_finite() || score < minimum {
                 continue;
@@ -373,8 +370,8 @@ impl MemoryStore {
             return Ok(None);
         };
         let mut vector = [0.0; DIMENSIONS];
-        for (value, chunk) in vector.iter_mut().zip(bytes.chunks_exact(4)) {
-            *value = f32::from_le_bytes(chunk.try_into().expect("stored floats occupy four bytes"));
+        for (value, chunk) in vector.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *value = f32::from_le_bytes(*chunk);
         }
         let identifiers = self.ranked_ids(
             &vector,

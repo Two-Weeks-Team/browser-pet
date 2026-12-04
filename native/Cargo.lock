@@ -482,7 +482,11 @@ dependencies = [
 name = "mib-relay"
 version = "0.3.0"
 dependencies = [
+ "base64",
+ "fs2",
+ "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

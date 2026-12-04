@@ -29,7 +29,15 @@ Save a reading from the side panel, then open the dashboard to see the topic, it
 
 The YouTube comparison counts visible recommendations, clicks on those recommendations and video clicks from YouTube search results. It opens after seven days of observations. Memex stores the video ID, broad topic, source category, time and Chrome profile for each event. Recommendation clicks also carry the ID of the matching impression. Search terms stay out of these records.
 
-For development on Apple Silicon, `scripts/build_app.sh` builds the Mac bundle and the Chrome WebAssembly module with Xcode, its Metal Toolchain, Rust and `wasm-bindgen-cli` 0.2.130. Run `scripts/install_models.sh` explicitly to fetch the two pinned model snapshots. [Platform and installation milestones](docs/ROADMAP.md)
+For development on Apple Silicon, `scripts/build_app.sh` builds the Mac bundle and the Chrome WebAssembly module with Xcode, its Metal Toolchain, Rust and `wasm-bindgen-cli` 0.2.130. Run `scripts/install_models.sh` explicitly to fetch the two pinned model snapshots.
+For an existing development installation, quit the previous app and register the native relay for the new one. This also updates a registration for the same data folder made by v0.2.0.
+
+```sh
+app="$PWD/dist/Memex in Browser.app"
+"$app/Contents/MacOS/mib-relay" install-host --app "$app"
+```
+
+Then load the built `extension` folder from `chrome://extensions` in developer mode. [Platform and installation milestones](docs/ROADMAP.md)
 
 ## Documents
 

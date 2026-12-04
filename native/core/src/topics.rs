@@ -41,8 +41,8 @@ fn vector(raw: &[u8]) -> Option<[f32; DIMENSIONS]> {
         return None;
     }
     let mut result = [0.0f32; DIMENSIONS];
-    for (entry, bytes) in result.iter_mut().zip(raw.chunks_exact(4)) {
-        *entry = f32::from_le_bytes(bytes.try_into().expect("float occupies four bytes"));
+    for (entry, bytes) in result.iter_mut().zip(raw.as_chunks::<4>().0) {
+        *entry = f32::from_le_bytes(*bytes);
     }
     result
         .iter()

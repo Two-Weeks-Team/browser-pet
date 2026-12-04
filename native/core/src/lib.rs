@@ -67,6 +67,10 @@ pub fn open_memory(path: &Path, key: &[u8; 32]) -> StoreResult<Connection> {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
     }
+    import_legacy_speech(
+        &mut connection,
+        &path.with_file_name("memex-in-browser.sqlite3"),
+    )?;
     if backup.exists() {
         let mut statement = connection.prepare("PRAGMA quick_check")?;
         let results = statement
@@ -78,6 +82,52 @@ pub fn open_memory(path: &Path, key: &[u8; 32]) -> StoreResult<Connection> {
         fs::remove_file(backup)?;
     }
     Ok(connection)
+}
+
+fn import_legacy_speech(connection: &mut Connection, path: &Path) -> StoreResult<()> {
+    let complete: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM legacy_import)", [], |row| {
+            row.get(0)
+        })?;
+    if complete {
+        return Ok(());
+    }
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err("legacy speech database is not a file".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            connection.execute("INSERT INTO legacy_import VALUES (1)", [])?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let canonical = fs::canonicalize(path)?;
+    let mut uri =
+        url::Url::from_file_path(canonical).map_err(|()| "invalid legacy database path")?;
+    uri.set_query(Some("mode=ro"));
+    connection.execute("ATTACH DATABASE ?1 AS m1 KEY ''", [uri.as_str()])?;
+    let result = (|| -> StoreResult<()> {
+        let transaction = connection.transaction()?;
+        let version: u32 = transaction.query_row("PRAGMA m1.user_version", [], |row| row.get(0))?;
+        if version != 1 {
+            return Err("unsupported legacy speech database".into());
+        }
+        transaction.execute_batch(
+            "INSERT INTO main.profiles(profile_id,name,device_id,first_seen,last_seen)
+             SELECT profile_id,name,device_id,first_seen,last_seen FROM m1.profiles;
+             INSERT INTO main.utterance_log(
+                 id,ts,device_id,profile_id,page_key,rule,evidence_ids,evidence_key,outcome,reason,text,links,shown_at
+             ) SELECT id,ts,device_id,profile_id,page_key,rule,evidence_ids,evidence_key,outcome,reason,text,links,shown_at
+               FROM m1.utterance_log;
+             INSERT INTO main.legacy_import VALUES(1);",
+        )?;
+        transaction.commit()?;
+        Ok(())
+    })();
+    let detached = connection.execute("DETACH DATABASE m1", []);
+    result?;
+    detached?;
+    Ok(())
 }
 
 pub mod store;

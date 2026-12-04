@@ -297,7 +297,7 @@ fn session(mut stream: UnixStream, core: &Mutex<Core>) -> io::Result<()> {
             &json!({"type":"error","code":"bad_hello","message":"profile_id is required"}),
         );
     };
-    if identifier.is_empty() {
+    if identifier.is_empty() || identifier.len() > 128 {
         return send_frame(
             &mut stream,
             &json!({"type":"error","code":"bad_hello","message":"profile_id is required"}),
@@ -305,7 +305,7 @@ fn session(mut stream: UnixStream, core: &Mutex<Core>) -> io::Result<()> {
     }
     let name = hello["profile_name"]
         .as_str()
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty() && name.chars().count() <= 100)
         .unwrap_or(identifier);
     let peer = NEXT_PEER.fetch_add(1, Ordering::Relaxed);
     let (sender, messages) = mpsc::sync_channel(64);
@@ -406,6 +406,17 @@ fn semantic_search(core: &Mutex<Core>, message: &Value, images: bool) -> Value {
     json!({"type":"memory_results","req_id":request,"results":results})
 }
 
+fn budgeted(item: &impl serde::Serialize, remaining: &mut usize, incomplete: &mut bool) -> bool {
+    if let Ok(encoded) = serde_json::to_vec(item)
+        && let Some(remaining_bytes) = remaining.checked_sub(encoded.len() + 2)
+    {
+        *remaining = remaining_bytes;
+        return true;
+    }
+    *incomplete = true;
+    false
+}
+
 fn reading_dashboard(core: &Mutex<Core>, message: &Value) -> Value {
     let Some(request) = message["req_id"]
         .as_str()
@@ -435,13 +446,34 @@ fn reading_dashboard(core: &Mutex<Core>, message: &Value) -> Value {
     ) else {
         return error;
     };
+    let total_readings = reading
+        .readings_by_profile
+        .values()
+        .map(|profile| u64::from(profile.count))
+        .sum::<u64>();
+    let truncated = reading.topics.len() > 40;
     reading.topics.truncate(40);
     for topic in &mut reading.topics {
         topic.sources.truncate(8);
+        if let Some(day) = topic.visits_by_day.keys().rev().nth(13).cloned() {
+            topic.visits_by_day = topic.visits_by_day.split_off(&day);
+        }
     }
+    let mut topic_budget = 470_000;
+    let mut wiki_budget = 320_000;
+    let mut profile_budget = 100_000;
+    let mut incomplete = truncated;
+    reading
+        .topics
+        .retain(|topic| budgeted(topic, &mut topic_budget, &mut incomplete));
+    reading
+        .readings_by_profile
+        .retain(|id, profile| budgeted(&(id, profile), &mut profile_budget, &mut incomplete));
+    let mut sentences = sentences;
+    sentences.retain(|sentence| budgeted(sentence, &mut wiki_budget, &mut incomplete));
     json!({
         "type":"memory_dashboard", "req_id":request, "reading":reading, "youtube":youtube,
-        "wiki":sentences, "wiki_available":wiki_available,
+        "wiki":sentences, "wiki_available":wiki_available, "total_readings":total_readings, "truncated":incomplete,
     })
 }
 
@@ -645,7 +677,7 @@ fn extension_roundtrip(
                 if let Some(name) = message["name"]
                     .as_str()
                     .map(str::trim)
-                    .filter(|name| !name.is_empty())
+                    .filter(|name| !name.is_empty() && name.chars().count() <= 100)
                 {
                     shared
                         .update_profile(profile, name)

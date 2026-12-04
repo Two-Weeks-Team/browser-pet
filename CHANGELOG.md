@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Build a source-linked reading wiki with local Qwen3. The side panel displays it and exports Markdown.
 - Compare visible YouTube recommendations, which ones you click, and videos opened from search results after seven days.
 - Use the Rust core and native messaging relay, shared Rust capture rules in Chrome WASM, and Swift MLX for local model inference.
-- Open the SQLCipher database from 0.2.0 with the existing Keychain key. The app keeps saved sources and reindexes their vectors for the new local model runner.
+- Open the SQLCipher database from 0.2.0 with the existing Keychain key. The app keeps saved sources and reindexes their vectors for the new local model runner. Installations upgrading directly from 0.1.0 also keep their original speech history.
+- Register the native Chrome host with the bundled relay. Registrations for the same data folder can migrate from the previous host.
 
 ## [0.2.0] - 2026-12-04
 

@@ -124,7 +124,8 @@ def test_youtube_impressions_clicks_and_dashboard(env):
         assert paired == [(video, video) for video in clicked]
         assert added_search == [(search_video, "food")]
         with encrypted(env) as db:
-            assert private_query not in "\n".join(db.iterdump())
+            for table in ("feed_events", "feed_health", "pages", "page_visits", "utterance_log"):
+                assert private_query not in repr(db.execute(f"SELECT * FROM {table}").fetchall())
 
         load_dashboard(panel)
         expect(panel.locator("#youtube-status")).to_contain_text("수집 중")

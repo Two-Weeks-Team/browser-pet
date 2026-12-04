@@ -1,4 +1,7 @@
+mod install;
+
 // Chrome starts this host per profile. Keep stdout reserved for native messaging bytes.
+use fs2::FileExt;
 use serde_json::Value;
 use std::env;
 use std::fs::{DirBuilder, OpenOptions};
@@ -63,6 +66,31 @@ fn launch_args(home: &Path) -> Option<Vec<String>> {
 
 fn connect(home: &Path, log: &Log) -> Option<UnixStream> {
     let path = home.join("core.sock");
+    if let Ok(stream) = UnixStream::connect(&path) {
+        return Some(stream);
+    }
+    let startup = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(home.join("relay-start.lock"))
+        .ok()?;
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        if let Ok(stream) = UnixStream::connect(&path) {
+            return Some(stream);
+        }
+        match FileExt::try_lock_exclusive(&startup) {
+            Ok(()) => break,
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(CONNECT_INTERVAL);
+            }
+            Err(_) => return None,
+        }
+    }
     if let Ok(stream) = UnixStream::connect(&path) {
         return Some(stream);
     }
@@ -145,6 +173,18 @@ fn report_unavailable() {
 }
 
 fn main() -> ExitCode {
+    if let Some(command) = env::args()
+        .nth(1)
+        .filter(|command| matches!(command.as_str(), "install-host" | "uninstall-host"))
+    {
+        return match install::run(&command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Memex host setup: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(home) = home() {
         let log = Log::new(&home);
         log.event("start");

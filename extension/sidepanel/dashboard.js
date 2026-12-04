@@ -58,7 +58,7 @@ async function buildWiki(topic, button) {
   }
 }
 
-function renderReading(reading, wikiAvailable) {
+function renderReading(reading, wikiAvailable, total) {
   const topics = get("reading-topics");
   topics.replaceChildren();
   if (!reading.topics.length) topics.append(element("p", "아직 읽기 기록이 없어요."));
@@ -88,7 +88,6 @@ function renderReading(reading, wikiAvailable) {
 
   const list = get("reading-profiles");
   const profiles = Object.values(reading.readings_by_profile).sort((left, right) => right.count - left.count);
-  const total = profiles.reduce((sum, profile) => sum + profile.count, 0);
   list.replaceChildren();
   for (const profile of profiles) {
     const percent = (profile.count / total).toLocaleString(undefined, { style: "percent", maximumFractionDigits: 1 });
@@ -160,11 +159,11 @@ async function loadDashboard() {
   try {
     const reply = await chrome.runtime.sendMessage({ type: "memory_dashboard" });
     if (reply?.type !== "memory_dashboard") throw new Error("dashboard unavailable");
-    renderReading(reply.reading, reply.wiki_available);
+    renderReading(reply.reading, reply.wiki_available, reply.total_readings);
     renderWiki(reply.wiki, reply.reading.topics);
     renderYouTube(reply.youtube);
     get("dashboard-views").hidden = false;
-    status.textContent = "";
+    status.textContent = reply.truncated ? "대시보드에 표시할 수 있는 항목을 불러왔어요." : "";
     refresh.textContent = "대시보드 새로고침";
   } catch (_) {
     status.textContent = "읽기 대시보드를 열지 못했어요.";
