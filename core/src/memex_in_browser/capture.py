@@ -80,3 +80,55 @@ def capture_page(url: str, title: str, body: str) -> CapturedPage | None:
     if history is None:
         return None
     return CapturedPage(history.url, history.title, body)
+
+
+def _bounded_int(value: object, minimum: int, maximum: int) -> int | None:
+    if type(value) is int and minimum <= value <= maximum:
+        return value
+    return None
+
+
+def capture_reading(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    dwell_ms = _bounded_int(value.get("dwell_ms"), 0, 86_400_000)
+    if dwell_ms is None:
+        return None
+
+    regions = []
+    for raw in value.get("regions", [])[:32] if isinstance(value.get("regions"), list) else ():
+        if not isinstance(raw, dict):
+            continue
+        identifier = _bounded_int(raw.get("id"), 1, 32)
+        kind = raw.get("type")
+        milliseconds = _bounded_int(raw.get("ms"), 0, 86_400_000)
+        if identifier and kind in ("h1", "h2", "h3", "p", "figure", "video", "blockquote", "div", "section", "article"):
+            if milliseconds is not None:
+                regions.append({"id": identifier, "type": kind, "ms": milliseconds})
+
+    clicks = []
+    for raw in value.get("clicks", [])[:80] if isinstance(value.get("clicks"), list) else ():
+        if not isinstance(raw, dict):
+            continue
+        kind = raw.get("type")
+        if kind not in ("a", "button", "img", "video", "div", "span", "li"):
+            continue
+        region = _bounded_int(raw.get("region"), 1, 32)
+        when = _bounded_int(raw.get("at_ms"), 0, 86_400_000)
+        if when is None:
+            continue
+        target = raw.get("url")
+        safe_target = capture_history(target, "") if isinstance(target, str) else None
+        if isinstance(target, str) and safe_target is None:
+            continue  # A click on an excluded destination is not a recorded click.
+        clicks.append({"type": kind, "url": safe_target.url if safe_target else None, "region": region, "at_ms": when})
+
+    features = {}
+    raw = value.get("features")
+    if isinstance(raw, dict):
+        for name in ("type", "language", "price"):
+            field = raw.get(name)
+            if isinstance(field, str) and 0 < len(field) <= 100 and not _SECRET.search(field):
+                features[name] = field
+
+    return {"dwell_ms": dwell_ms, "regions": regions, "clicks": clicks, "features": features}

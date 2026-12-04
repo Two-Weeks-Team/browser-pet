@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import struct
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +18,7 @@ from sqlcipher3 import dbapi2
 from .capture import CapturedPage
 from .embeddings import DIMENSIONS
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _VECTOR = struct.Struct(f"<{DIMENSIONS}f")
 _SEARCH_BATCH = 4096
 _MEANING_LIMIT = 5
@@ -32,6 +34,17 @@ WHEN old.title IS NOT new.title OR old.body IS NOT new.body BEGIN
     VALUES ('delete', old.id, old.title, old.body);
     INSERT INTO pages_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
 END;
+"""
+
+_V3_SCHEMA = """
+CREATE TABLE page_visits (
+    id INTEGER PRIMARY KEY,
+    page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    reading TEXT NOT NULL
+);
+CREATE INDEX page_visits_page ON page_visits(page_id);
 """
 
 _SCHEMA = """
@@ -99,9 +112,9 @@ class MemoryStore:
             if 0 < version < SCHEMA_VERSION:
                 self._backup_before_migration(path, version)
             if version < SCHEMA_VERSION:
-                initial_schema = _SCHEMA if version == 0 else ""
+                changes = (_SCHEMA if version == 0 else "") + (_V2_SCHEMA if version < 2 else "") + _V3_SCHEMA
                 self._db.executescript(
-                    "BEGIN IMMEDIATE;" + initial_schema + _V2_SCHEMA
+                    "BEGIN IMMEDIATE;" + changes
                     + f"PRAGMA user_version = {SCHEMA_VERSION};COMMIT;"
                 )
         except BaseException:
@@ -126,7 +139,10 @@ class MemoryStore:
     def close(self) -> None:
         self._db.close()
 
-    def save_page(self, url: str, title: str, body: str, profile_id: str) -> int:
+    def save_page(
+        self, url: str, title: str, body: str, profile_id: str, *,
+        reading: dict | None = None, recorded_at: datetime | None = None,
+    ) -> int:
         with self._db:
             (page_id,) = self._db.execute(
                 "INSERT INTO pages (url, title, body) VALUES (?, ?, ?) "
@@ -137,6 +153,11 @@ class MemoryStore:
                 (url, title, body),
             ).fetchone()
             self._record_profile(page_id, profile_id)
+            if reading is not None and recorded_at is not None:
+                self._db.execute(
+                    "INSERT INTO page_visits (page_id, profile_id, recorded_at, reading) VALUES (?, ?, ?, ?)",
+                    (page_id, profile_id, recorded_at.isoformat(), json.dumps(reading, ensure_ascii=False)),
+                )
         return page_id
 
     def _record_profile(self, page_id: int, profile_id: str) -> None:

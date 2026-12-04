@@ -7,10 +7,12 @@
   globalThis.__mibCatLoaded = true;
 
   const url = (p) => chrome.runtime.getURL(p);
-  const [{ init, reduce, sameView, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold }] = await Promise.all([
+  const [{ init, reduce, sameView, BUBBLE_MS }, { bubbleModel }, { createBubbleGate, createBubbleHold },
+    { PRIVATE_SELECTOR, watchReading }] = await Promise.all([
     import(url("lib/cat_state.js")),
     import(url("lib/bubble.js")),
     import(url("lib/bubble_gate.js")),
+    import(url("lib/reading.js")),
   ]);
 
   const origin = location.origin;
@@ -187,6 +189,8 @@
     const visible = !gate.removed && document.visibilityState === "visible";
     send({ type: "tab", url: location.href, visible });
   }
+  const reading = watchReading(() => !gate.removed && host.isConnected);
+
   document.addEventListener("visibilitychange", () => {
     reportTab();
     gate.visibilityChanged();
@@ -194,27 +198,29 @@
   window.addEventListener("popstate", reportTab);
   window.addEventListener("hashchange", reportTab);
   setInterval(() => {
-    if (location.href !== lastUrl) reportTab(); // pushState navigation in single-page apps
+    if (location.href !== lastUrl) {
+      reading.refresh();
+      reportTab(); // pushState navigation in single-page apps
+    }
   }, 1000);
 
   function snapshotPage() {
     const article = document.querySelector("main article, article, main, [role=main]") || document.body;
     if (!article) return null;
     const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-    const excluded = "form, input, textarea, select, button, [contenteditable], [role=textbox], " +
-      "[role=listbox], [hidden], [aria-hidden=true], script, style, noscript, template, nav, footer";
+    const excluded = `${PRIVATE_SELECTOR}, button`;
     const parts = [];
     let size = 0;
     while (size < 64000 && walker.nextNode()) {
       const node = walker.currentNode;
       const parent = node.parentElement;
       const text = node.data.trim();
-      if (!text || !parent || parent.closest(excluded) || !parent.checkVisibility({ visibilityProperty: true })) continue;
+      if (!text || !parent || parent.closest(excluded) || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
       const part = text.slice(0, 64000 - size);
       parts.push(part);
       size += part.length + 1;
     }
-    return { url: location.href, title: document.title.slice(0, 300), body: parts.join("\n") };
+    return { url: location.href, title: document.title.slice(0, 300), body: parts.join("\n"), reading: reading.snapshot() };
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
@@ -286,6 +292,7 @@
   function hideCat() {
     gate.remove();
     host.remove();
+    reading.visibilityChanged();
     reportTab(); // reports visible: false from now on
   }
 
@@ -294,6 +301,7 @@
     document.documentElement.appendChild(host);
     if (state.name === "bubble") gate.restore(state.utteranceId, state.ids);
     else gate.restore();
+    reading.visibilityChanged();
     reportTab();
   }
 

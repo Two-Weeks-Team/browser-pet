@@ -21,7 +21,7 @@ from sqlcipher3 import dbapi2
 
 from . import __version__
 from .arbiter import Candidate, Decision, Outcome, decide
-from .capture import capture_history, capture_page
+from .capture import capture_history, capture_page, capture_reading
 from .meaning import MeaningIndex, MeaningIndexing, MeaningUnavailable
 from .memory import MemoryStore
 from .paths import db_path, device_id, last_good_soul_path, lock_path, memory_db_path, socket_path, soul_path
@@ -409,7 +409,11 @@ class Core:
                 page = capture_page(url, title, body)
                 if page is None:
                     return error("capture_excluded")
-                identifier = memory.save_page(page.url, page.title, page.body, conn.profile_id)
+                reading = capture_reading(msg.get("reading"))
+                identifier = memory.save_page(
+                    page.url, page.title, page.body, conn.profile_id,
+                    reading=reading, recorded_at=self.clock(),
+                )
                 if self.meaning is not None:
                     self.meaning.wake()
                 return {"type": "memory_saved", "req_id": request, "page_id": identifier}
