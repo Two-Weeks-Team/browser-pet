@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from memex_in_browser import __version__
 from memex_in_browser.paths import db_path, socket_path, soul_path
 from memex_in_browser.protocol import MAX_FROM_EXTENSION, encode, read_frame
 from memex_in_browser.server import serve
@@ -115,7 +116,7 @@ async def connect(h):
 async def ext(h, profile_id, name=None, tabs=()):
     c = await connect(h)
     await c.send({"type": "hello", "client": "extension", "protocol": 1, "profile_id": profile_id,
-                  "profile_name": name or profile_id, "ext_version": "0.1.0"})
+                  "profile_name": name or profile_id, "ext_version": __version__})
     welcome = await c.recv_type("welcome")
     assert welcome["protocol"] == 1 and len(welcome["device_id"]) == 32
     for tab_id, url in tabs:
@@ -181,7 +182,7 @@ async def test_three_profiles_distinct(core):
 async def test_status_fields(core):
     st = await status(core)
     assert st["soul_name"] == "보리" and st["soul_error"] is None and st["protocol"] == 1
-    assert st["version"] == "0.1.0" and len(st["soul_version"]) == 12
+    assert st["version"] == __version__ and len(st["soul_version"]) == 12
 
 
 async def test_inject_delivers_speak_to_matching_tab(core):
