@@ -5,8 +5,9 @@ use mib_core::embedding::{Index, Model, SWIFT_MODEL_REVISION};
 use mib_core::wire::{PROTOCOL, read_frame, send_frame};
 use mib_core::{feed, speech, store::MemoryStore, topics, wiki};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+#[cfg(feature = "test-inject")]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::env;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read};
@@ -167,7 +168,12 @@ impl Core {
                 }
             }
             "clear_youtube" => match feed::clear_profile(memory.writer(), profile) {
-                Ok(removed) => json!({"type":"youtube_cleared","req_id":request,"removed":removed}),
+                Ok(removed) => {
+                    if removed > 0 {
+                        self.speech.clear_feed_candidates();
+                    }
+                    json!({"type":"youtube_cleared","req_id":request,"removed":removed})
+                }
                 Err(_) => error("memory_unavailable"),
             },
             "import_history" => {
@@ -516,15 +522,32 @@ fn build_wiki(core: &Mutex<Core>, profile: &str, message: &Value) -> Value {
     let Ok(mut model) = model.try_lock() else {
         return error("wiki_busy");
     };
-    let Ok(candidates) = wiki::candidates(reader.connection(), key) else {
+    let Ok(mut candidates) = wiki::candidates(reader.connection(), key) else {
+        return error("memory_unavailable");
+    };
+    let Ok(screening) = wiki::screening_inputs(reader.connection(), &candidates) else {
         return error("memory_unavailable");
     };
     drop(reader);
-    if candidates.is_empty() {
-        return error("wiki_no_sources");
-    }
-    let Ok(answer) = model.generate(&wiki::prompt(&candidates)) else {
-        return error("wiki_unavailable");
+    let selection = (|| -> io::Result<Option<String>> {
+        let mut general = std::collections::BTreeSet::new();
+        for (id, input) in screening {
+            let answer = model.generate(&input, "screen")?;
+            if matches!(answer.trim().to_ascii_lowercase().as_str(), "no" | "no.") {
+                general.insert(id);
+            }
+        }
+        candidates.retain(|item| general.contains(&item.page_id));
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(model.generate(&wiki::prompt(&candidates), "select")?))
+    })();
+    model.close();
+    let answer = match selection {
+        Ok(Some(answer)) => answer,
+        Ok(None) => return error("wiki_no_sources"),
+        Err(_) => return error("wiki_unavailable"),
     };
     let Ok(mut state) = core.lock() else {
         return error("memory_unavailable");
@@ -540,36 +563,19 @@ fn build_wiki(core: &Mutex<Core>, profile: &str, message: &Value) -> Value {
         Utc::now().timestamp(),
     ) {
         Ok(Some(count)) if count > 0 => {
-            if let Ok(sentences) = wiki::sentences(store.connection()) {
-                let selected = sentences
-                    .into_iter()
-                    .filter(|item| item.topic == key)
-                    .collect::<Vec<_>>();
-                if let Some(first) = selected.first() {
-                    let evidence = selected
-                        .iter()
-                        .map(|item| {
-                            let digest = format!("{:x}", Sha256::digest(item.text.as_bytes()));
-                            format!("wiki:{}:{}", item.source.page_id, &digest[..16])
-                        })
-                        .collect();
-                    let candidate = speech::Candidate {
-                        rule: "wiki_updated".into(),
-                        profile: profile.into(),
-                        page: first.source.url.clone(),
-                        evidence,
-                        values: BTreeMap::from([("topic", first.source.title.clone())]),
-                        links: selected
-                            .iter()
-                            .map(|item| speech::Link {
-                                url: item.source.url.clone(),
-                                title: item.source.title.clone(),
-                            })
-                            .collect(),
-                        pages: selected.iter().map(|item| item.source.page_id).collect(),
-                    };
-                    state.speech_candidate(candidate);
-                }
+            let open_sources = wiki::sentences(store.connection())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| item.topic == key)
+                .map(|item| item.source.url)
+                .collect::<Vec<_>>();
+            if let Some(page) = open_sources
+                .iter()
+                .find(|page| state.speech.is_open(profile, page))
+                && let Some(store) = &state.memory
+                && let Ok(Some(candidate)) = speech::wiki_notice(store.connection(), profile, page)
+            {
+                state.speech_candidate(candidate);
             }
             json!({"type":"wiki_built","req_id":request,"topic":key,"sentences":count})
         }
@@ -586,9 +592,14 @@ fn mention_reading(core: &Mutex<Core>, profile: &str, page: &str) {
     let Some(reader) = reader else {
         return;
     };
-    let candidate = speech::previous(reader.connection(), profile, page)
+    let candidate = speech::wiki_notice(reader.connection(), profile, page)
         .ok()
         .flatten()
+        .or_else(|| {
+            speech::previous(reader.connection(), profile, page)
+                .ok()
+                .flatten()
+        })
         .or_else(|| {
             speech::feed_ready(reader.connection(), profile, page)
                 .ok()

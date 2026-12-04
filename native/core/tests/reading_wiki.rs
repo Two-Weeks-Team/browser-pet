@@ -96,8 +96,11 @@ fn retained_observations_rebuild_topics_and_wiki_resolves_every_source() {
     db.execute("DELETE FROM pages WHERE id=11", []).unwrap();
     assert_eq!(topics::build(&db).unwrap().topics[0].readings, 5);
     assert_eq!(wiki::sentences(&db).unwrap().len(), 1);
-    db.execute("UPDATE pages SET body='Source rewritten' WHERE id=10", [])
-        .unwrap();
+    db.execute(
+        "UPDATE pages SET body=body || ' New discussion.' WHERE id=10",
+        [],
+    )
+    .unwrap();
     assert!(wiki::sentences(&db).unwrap().is_empty());
     db.close().unwrap();
     std::fs::remove_file(path).unwrap();

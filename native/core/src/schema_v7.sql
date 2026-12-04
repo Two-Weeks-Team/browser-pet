@@ -25,3 +25,9 @@ CREATE TABLE wiki_sentences (
     UNIQUE (topic_key, page_id, sentence)
 );
 CREATE INDEX wiki_sentences_source ON wiki_sentences(page_id);
+
+CREATE TRIGGER invalidate_wiki_source AFTER UPDATE OF title, body ON pages
+WHEN old.title IS NOT new.title OR old.body IS NOT new.body
+BEGIN
+    DELETE FROM wiki_sentences WHERE page_id=old.id;
+END;

@@ -97,14 +97,16 @@ impl Model {
         })
     }
 
-    pub fn generate(&mut self, prompt: &str) -> io::Result<String> {
-        let reply = self.request(json!({"prompt": prompt}));
-        self.process.take();
-        reply?
+    pub fn generate(&mut self, prompt: &str, task: &str) -> io::Result<String> {
+        self.request(json!({"prompt":prompt,"task":task}))?
             .get("generated")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
-            .ok_or_else(|| io::Error::other("local wiki model did not return a selection"))
+            .ok_or_else(|| io::Error::other("local wiki model did not return a result"))
+    }
+
+    pub fn close(&mut self) {
+        self.process.take();
     }
 
     fn connect(&mut self) -> io::Result<&mut ModelProcess> {

@@ -25,7 +25,7 @@ Requirements: an Apple Silicon Mac with 16 GB of memory or more, and Google Chro
 
 ## Reading dashboard
 
-Save a reading from the side panel, then open the dashboard to see the topic, its sources and visits by date and profile. Select a topic to generate a wiki on this Mac. Each sentence quotes a saved source and links back to it. You can export the wiki as Markdown.
+Save a reading from the side panel, then open the dashboard to see the topic, its sources and visits by date and profile. Select a topic to generate a wiki on this Mac. The local model screens each source for health and finance before selecting sentences. Each sentence quotes a saved source and links back to it. You can export the wiki as Markdown.
 
 Turn on YouTube recording in the dashboard for each Chrome profile you want to include. The dashboard can also delete that profile’s YouTube records. The YouTube comparison counts visible recommendations, clicks on those recommendations and video clicks from YouTube search results. It opens after seven days of observations. Memex stores the video ID, broad topic, source category, time and Chrome profile for each event. Recommendation clicks also carry the ID of the matching impression. Search terms stay out of these records.
 

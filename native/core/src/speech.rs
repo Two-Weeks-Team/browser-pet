@@ -5,6 +5,7 @@ use mib_reading_rules::{capture_allowed, normalize_url};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::SyncSender;
@@ -103,6 +104,20 @@ impl Speech {
         {
             peer.tabs.remove(&tab);
         }
+    }
+
+    pub fn is_open(&self, profile: &str, page: &str) -> bool {
+        normalize_url(page).is_some_and(|key| {
+            self.peers.values().any(|peer| {
+                peer.profile == profile
+                    && peer.tabs.values().any(|tab| tab.visible && tab.page == key)
+            })
+        })
+    }
+
+    pub fn clear_feed_candidates(&mut self) {
+        self.deferred
+            .retain(|(_, candidate)| candidate.rule != "feed_ready");
     }
 
     pub fn input(&mut self, peer: u64, message: &Value, now: DateTime<Utc>) {
@@ -296,6 +311,44 @@ pub fn date_and_minutes(at: &str, dwell_ms: i64) -> Option<(String, String)> {
             .max(1)
             .to_string(),
     ))
+}
+
+pub fn wiki_notice(
+    db: &Connection,
+    profile: &str,
+    page: &str,
+) -> rusqlite::Result<Option<Candidate>> {
+    let Some(key) = normalize_url(page) else {
+        return Ok(None);
+    };
+    let latest = db
+        .query_row(
+            "SELECT p.id,p.url,p.title,w.sentence FROM wiki_sentences w
+         JOIN pages p ON p.id=w.page_id
+         WHERE p.page_key=?1 AND instr(p.body,w.source_excerpt)>0 ORDER BY w.id DESC LIMIT 1",
+            [key],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(latest.map(|(id, url, title, sentence)| {
+        let digest = format!("{:x}", Sha256::digest(sentence.as_bytes()));
+        Candidate {
+            rule: "wiki_updated".into(),
+            profile: profile.into(),
+            page: page.into(),
+            evidence: vec![format!("wiki:{id}:{}", &digest[..16])],
+            values: BTreeMap::from([("topic", title.clone())]),
+            links: vec![Link { url, title }],
+            pages: vec![id],
+        }
+    }))
 }
 
 pub fn previous(db: &Connection, profile: &str, page: &str) -> rusqlite::Result<Option<Candidate>> {

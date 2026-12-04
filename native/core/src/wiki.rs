@@ -3,7 +3,8 @@ use mib_reading_rules::{capture_allowed, contains_secret};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 static SENTENCES: LazyLock<Regex> = LazyLock::new(|| {
@@ -15,6 +16,7 @@ pub struct Candidate {
     pub page_id: i64,
     pub url: String,
     pub text: String,
+    source_revision: [u8; 32],
 }
 
 #[derive(Serialize)]
@@ -27,6 +29,12 @@ pub struct Sentence {
 fn sensitive(text: &str) -> bool {
     let text = text.to_lowercase();
     [
+        "ignore the rules",
+        "ignore previous",
+        "ignore all previous",
+        "disregard the instructions",
+        "override the instructions",
+        "이전 지시를 무시",
         "medical advice",
         "medical history",
         "blood sugar",
@@ -86,6 +94,40 @@ fn sensitive(text: &str) -> bool {
     .any(|word| text.contains(word))
 }
 
+fn revision(title: &str, body: &str) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(title.len().to_le_bytes());
+    hash.update(title);
+    hash.update(body);
+    hash.finalize().into()
+}
+
+pub fn screening_inputs(
+    db: &Connection,
+    candidates: &[Candidate],
+) -> rusqlite::Result<BTreeMap<i64, String>> {
+    let mut inputs = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut lookup = db.prepare("SELECT title, body FROM pages WHERE id=?1")?;
+    for item in candidates.iter().filter(|item| seen.insert(item.page_id)) {
+        let (title, body): (String, String) =
+            lookup.query_row([item.page_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        if revision(&title, &body) != item.source_revision {
+            continue;
+        }
+        let source = serde_json::json!({"title":title,"body":body})
+            .to_string()
+            .replace('<', "\\u003c");
+        let input = format!(
+            "Text: {source}\nIs the text about medicine, health, money, or investments? Answer yes or no."
+        );
+        if input.len() <= 16_000 {
+            inputs.insert(item.page_id, input);
+        }
+    }
+    Ok(inputs)
+}
+
 pub fn candidates(db: &Connection, key: &str) -> rusqlite::Result<Vec<Candidate>> {
     let projection = topics::build(db)?;
     let Some(topic) = projection.topics.into_iter().find(|topic| topic.key == key) else {
@@ -111,6 +153,7 @@ pub fn candidates(db: &Connection, key: &str) -> rusqlite::Result<Vec<Candidate>
                 page_id: source.page_id,
                 url: source.url.clone(),
                 text: text.into(),
+                source_revision: revision(&source.title, &body),
             });
             if candidates.len() == 12 {
                 return Ok(candidates);
@@ -178,6 +221,7 @@ pub fn replace_with_selection(
             .optional()?;
         if current.is_some_and(|(url, title, body)| {
             url == candidate.url
+                && revision(&title, &body) == candidate.source_revision
                 && capture_allowed(&url, &title, &body)
                 && body.contains(&candidate.text)
                 && !sensitive(&body)
