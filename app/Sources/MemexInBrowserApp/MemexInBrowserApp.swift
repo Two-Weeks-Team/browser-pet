@@ -100,7 +100,6 @@ struct MenuContent: View {
     }
 }
 
-@main
 struct MemexInBrowserApp: App {
     @StateObject private var model = AppModel()
 

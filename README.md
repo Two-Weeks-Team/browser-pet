@@ -4,7 +4,7 @@
 
 A personal memory of what you read in Chrome, stored on your Mac. A small cat in the corner of the page tells you when that memory is relevant. Later stages let people and their AI collaborators save selected records in [one shared memory](docs/VISION.md#one-memory-for-the-memex-family).
 
-> **Status: pre-alpha.** [M1 Soul](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0) has shipped. M2a capture and search has also shipped. See the [M1 acceptance record](docs/M1_ACCEPTANCE.md). The first installable release is planned for M2c.
+> **Status: pre-alpha.** [M1 Soul](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0) has shipped. M2a capture and search and M2b’s reading dashboard are included. See the [M1 acceptance record](docs/M1_ACCEPTANCE.md). M2c is the first release with source install and uninstall scripts.
 
 ## Features
 
@@ -29,15 +29,49 @@ Save a reading from the side panel, then open the dashboard to see the topic, it
 
 Turn on YouTube recording in the dashboard for each Chrome profile you want to include. The dashboard can also delete that profile’s YouTube records. The YouTube comparison counts visible recommendations, clicks on those recommendations and video clicks from YouTube search results. It opens after seven days of observations. Memex stores the video ID, broad topic, source category, time and Chrome profile for each event. Recommendation clicks also carry the ID of the matching impression. Search terms stay out of these records.
 
-For development on Apple Silicon, `scripts/build_app.sh` builds the Mac bundle and the Chrome WebAssembly module with Xcode, its Metal Toolchain, Rust and `wasm-bindgen-cli` 0.2.130. Run `scripts/install_models.sh` explicitly to fetch the two pinned model snapshots.
-For an existing development installation, quit the previous app and register the native relay for the new one. This also updates a registration for the same data folder made by v0.2.0.
+## Install from source
+
+Use an Apple Silicon Mac with at least 16 GB of memory, Google Chrome, Xcode with Swift 6.2 or later and the Metal Toolchain, and Rust installed through rustup.
+
+Run these commands from the macOS account that will use Memex. If Memex is already running, choose **종료** from its Mac menu bar before upgrading.
 
 ```sh
-app="$PWD/dist/Memex in Browser.app"
-"$app/Contents/MacOS/mib-relay" install-host --app "$app"
+xcodebuild -downloadComponent MetalToolchain
+xcrun metal --version
+rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+export RUSTUP_TOOLCHAIN=1.100.0
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo install --locked wasm-bindgen-cli --version 0.2.130
+git clone --branch v0.4.0 https://github.com/Two-Weeks-Team/memex-in-browser.git
+cd memex-in-browser
+scripts/install.sh
 ```
 
-Confirm that the build created `extension/generated/reading_rules_bg.wasm`. Then load the built `extension` folder from `chrome://extensions` in developer mode. [Platform and installation milestones](docs/ROADMAP.md)
+The script builds and signs the Mac app, verifies and installs the pinned local models, registers Chrome’s native messaging host, and prints the extension folder. Your app is in `~/Applications/Memex in Browser.app`. Local signing works with an Apple Development identity or an ad hoc signature.
+
+1. In Chrome, open `chrome://extensions` and turn on Developer mode. Choose **Load unpacked** and select the `extension` folder printed by the installer.
+2. On a page you want to remember, click Memex in the toolbar. When the side panel says it is connected, select **이 페이지 저장**.
+3. Enter a keyword in **기억 검색** and select the result’s title to open the original. You can also use meaning and image-description search after indexing.
+
+Repeat the extension step in each Chrome profile you use. If you move the extension folder, load it again from the new path. Its fixed key keeps the Chrome extension ID.
+
+## Data and network use
+
+The local SQLCipher database stores eligible page URLs, titles, text, image thumbnails, reading times and visible regions, eligible clicks, page type, language and price. It also stores Chrome profile IDs and names, optional history URLs and titles, local search indexes and embeddings, grounded speech history, wiki excerpts and their sources, and opted-in YouTube event metadata. Reading topics and profile totals are computed from the saved observations. The database key is in the macOS Keychain.
+
+The app’s data folder also holds its settings, device ID, native host configuration and diagnostic relay log. Chrome keeps the profile name, hidden-site settings and optional recording choices in local extension storage. Typed values, YouTube search terms, excluded destinations and screenshots stay outside the capture records.
+
+Source build and model setup fetch code and pinned model files. Capture, indexing and inference run on the Mac. M2a observed zero outbound connections or DNS calls in the exercised Python core paths while saving and indexing synthetic data, restarting, searching and deleting. The audit recorded two ephemeral IPv6 loopback binds. The measurement covered that workload and the Python audit hooks. [M2a acceptance and measurement scope](https://github.com/Two-Weeks-Team/memex-in-browser/pull/4)
+
+## Uninstall
+
+Remove the extension from each Chrome profile under `chrome://extensions`. Choose **종료** from the Mac menu bar app. Leave the app and its data folder in place, then run this from the source checkout:
+
+```sh
+scripts/uninstall.sh --purge
+```
+
+This removes the installed app, the Memex data folder, its Keychain item, and the native messaging registrations owned by that installation. Exported Markdown lives in the folder you chose when exporting.
 
 ## Documents
 

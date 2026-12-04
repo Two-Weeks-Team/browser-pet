@@ -1,4 +1,5 @@
 mod install;
+mod lifecycle;
 
 // Chrome starts this host per profile. Keep stdout reserved for native messaging bytes.
 use fs2::FileExt;
@@ -173,10 +174,12 @@ fn report_unavailable() {
 }
 
 fn main() -> ExitCode {
-    if let Some(command) = env::args()
-        .nth(1)
-        .filter(|command| matches!(command.as_str(), "install-host" | "uninstall-host"))
-    {
+    if let Some(command) = env::args().nth(1).filter(|command| {
+        matches!(
+            command.as_str(),
+            "install-host" | "uninstall-host" | "install-app" | "uninstall-app"
+        )
+    }) {
         return match install::run(&command) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
