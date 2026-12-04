@@ -293,7 +293,7 @@ def _keep_logs_and_uninstall(e: Env, browsers, extra) -> None:
         uninstall_host(h=e.h, browsers=browsers, extra_dirs=extra)
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def env():
     # Every resource registers its cleanup as soon as it exists, so a failure while setting up
     # (installing the host, starting Playwright, launching a profile) still stops and removes it.
