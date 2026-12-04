@@ -7,10 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from memex_in_browser import __version__
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check_versions.py"
+VERSION = json.loads((ROOT / "extension" / "manifest.json").read_text())["version"]
 
 
 def run_check(root: Path) -> int:
@@ -19,7 +18,10 @@ def run_check(root: Path) -> int:
 
 @pytest.fixture
 def tmp_repo(tmp_path):
-    for rel in ("core/pyproject.toml", "extension/manifest.json", "app/Info.plist"):
+    for rel in (
+        "native/core/Cargo.toml", "native/reading-rules/Cargo.toml", "native/relay/Cargo.toml",
+        "extension/manifest.json", "app/Info.plist",
+    ):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tmp_path / rel)
     return tmp_path
@@ -47,7 +49,7 @@ def test_plist_mismatch_detected(tmp_repo):
 def test_changelog_release_heading_checked(tmp_repo):
     (tmp_repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.0.9 - 2026-01-01\n")
     assert run_check(tmp_repo) == 1
-    (tmp_repo / "CHANGELOG.md").write_text(f"# Changelog\n\n## Unreleased\n\n## [{__version__}] - 2026-12-03\n")
+    (tmp_repo / "CHANGELOG.md").write_text(f"# Changelog\n\n## Unreleased\n\n## [{VERSION}] - 2026-12-03\n")
     assert run_check(tmp_repo) == 0
 
 
@@ -59,6 +61,6 @@ def test_changelog_unreleased_only_or_missing_is_skipped(tmp_repo):
 
 def test_release_candidate_uses_version_name(tmp_repo):
     m = json.loads((tmp_repo / "extension/manifest.json").read_text())
-    m["version_name"] = f"{__version__}-rc.1"
+    m["version_name"] = f"{VERSION}-rc.1"
     (tmp_repo / "extension/manifest.json").write_text(json.dumps(m))
     assert run_check(tmp_repo) == 1

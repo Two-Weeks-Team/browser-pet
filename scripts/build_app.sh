@@ -1,82 +1,55 @@
 #!/bin/bash
-# Build "dist/Memex in Browser.app": the Swift menu bar app, a bundled CPython 3.12 and the core.
-# Signs locally with an "Apple Development" certificate from the login keychain. No notarisation.
-#
-#   scripts/build_app.sh
-#   SIGN_IDENTITY=<sha1 or name> scripts/build_app.sh   # pick a certificate when several match
+# Build the Apple Silicon app, its local model bridge and the Chrome WASM rules.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Memex in Browser"
-APP="$ROOT/dist/$APP_NAME.app"
-CACHE="$ROOT/dist/.cache"
+DIST="$ROOT/dist"
+APP_NAME="Memex in Browser.app"
+APP="$DIST/$APP_NAME"
+NATIVE_BUILD="$ROOT/native/target"
+MODEL_BUILD="${MIB_MODEL_BUILD:-$ROOT/native/model/.build}"
 
-# python-build-standalone, pinned. Update all three together.
-PBS_TAG="20261201"
-PBS_FILE="cpython-3.12.16+${PBS_TAG}-aarch64-apple-darwin-install_only.tar.gz"
-PBS_SHA256="0e261d16dc690890b864c7e4895dd353b2b90d53177822ad3c16c5949e1417c2"
-PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/${PBS_FILE/+/%2B}"
-
-if [[ "$(uname -m)" != "arm64" ]]; then
-  echo "build_app.sh: Apple Silicon only (bundled Python is aarch64)" >&2
+if [[ "$(uname -m)" != arm64 ]]; then
+  echo "build_app.sh: Apple Silicon only" >&2
   exit 1
 fi
 
-# The first valid "Apple Development" identity unless SIGN_IDENTITY is set. codesign -s "Apple Development"
-# fails as ambiguous when the keychain holds more than one, so resolve it to a SHA-1 here.
 if [[ -z "${SIGN_IDENTITY:-}" ]]; then
   SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/"Apple Development/ {print $2; exit}')"
 fi
-if [[ -z "$SIGN_IDENTITY" ]]; then
-  echo "build_app.sh: no \"Apple Development\" signing identity in the keychain" >&2
-  exit 1
-fi
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
-echo "==> swift build"
+"$ROOT/scripts/build_reading_rules.sh"
+"${MIB_CARGO:-cargo}" build --locked --release --workspace --manifest-path "$ROOT/native/Cargo.toml" --target-dir "$NATIVE_BUILD"
 swift build -c release --package-path "$ROOT/app"
-BIN="$(swift build -c release --package-path "$ROOT/app" --show-bin-path)/MemexInBrowserApp"
+swift build --force-resolved-versions -c release --package-path "$ROOT/native/model" --scratch-path "$MODEL_BUILD"
+BIN="$(swift build -c release --package-path "$ROOT/app" --show-bin-path)"
+MODEL_BIN="$(swift build -c release --package-path "$ROOT/native/model" --scratch-path "$MODEL_BUILD" --show-bin-path)"
 
-echo "==> assemble $APP"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$CACHE"
-cp "$BIN" "$APP/Contents/MacOS/MemexInBrowserApp"
-cp "$ROOT/app/Info.plist" "$APP/Contents/Info.plist"
+mkdir -p "$DIST"
+TEMP="$(mktemp -d "$DIST/.app.XXXXXXXX")"
+trap 'rm -rf "$TEMP"' EXIT
+STAGE="$TEMP/$APP_NAME"
+MACOS="$STAGE/Contents/MacOS"
+RESOURCES="$STAGE/Contents/Resources"
+mkdir -p "$MACOS" "$RESOURCES"
+cp "$BIN/MemexInBrowserApp" "$MACOS/"
+cp "$NATIVE_BUILD/release/mib-core" "$NATIVE_BUILD/release/mib-relay" "$MACOS/"
+cp "$MODEL_BIN/mib-model" "$MACOS/"
+cp -R "$MODEL_BIN/mlx-swift_Cmlx.bundle" "$RESOURCES/"
+cp "$ROOT/app/Info.plist" "$STAGE/Contents/"
 
-echo "==> python $PBS_FILE"
-TARBALL="$CACHE/$PBS_FILE"
-if [[ ! -f "$TARBALL" ]]; then
-  curl --fail --location --silent --show-error -o "$TARBALL.part" "$PBS_URL"
-  mv "$TARBALL.part" "$TARBALL"
-fi
-ACTUAL="$(shasum -a 256 "$TARBALL" | awk '{print $1}')"
-if [[ "$ACTUAL" != "$PBS_SHA256" ]]; then
-  echo "build_app.sh: SHA-256 mismatch for $PBS_FILE: expected $PBS_SHA256, got $ACTUAL" >&2
-  rm -f "$TARBALL"
+sign() { codesign --force --options runtime --timestamp=none -s "$SIGN_IDENTITY" "$@"; }
+for executable in "$MACOS"/*; do
+  sign "$executable"
+done
+sign "$STAGE"
+codesign --verify --strict --deep "$STAGE"
+
+# Keep the prior local build until the replacement has been assembled and signed.
+if [[ -e "$APP" ]]; then mv "$APP" "$TEMP/previous.app"; fi
+if ! mv "$STAGE" "$APP"; then
+  if [[ -e "$TEMP/previous.app" ]]; then mv "$TEMP/previous.app" "$APP"; fi
   exit 1
 fi
-tar -xzf "$TARBALL" -C "$APP/Contents/Resources"   # creates Resources/python
-PY="$APP/Contents/Resources/python/bin/python3"
-
-echo "==> install core"
-# -I: isolated mode, so nothing from the builder's user site-packages or PYTHON* variables leaks in.
-PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY" -I -m pip install --no-cache-dir --no-warn-script-location --quiet "$ROOT/core[semantic]"
-"$PY" -I -c "import memex_in_browser, yaml; print('core', memex_in_browser.__version__, 'PyYAML', yaml.__version__)"
-# Compile once now; the app runs Python with -I -B so the signed bundle never changes.
-"$PY" -I -m compileall -q "$APP/Contents/Resources/python/lib" >/dev/null || true
-
-echo "==> sign (inner code first, then the bundle)"
-sign() { codesign --force --options runtime --timestamp=none -s "$SIGN_IDENTITY" "$@"; }
-COUNT=0
-while IFS= read -r -d '' f; do
-  if file -b "$f" | grep -q "Mach-O"; then
-    sign "$f" 2>/dev/null
-    COUNT=$((COUNT + 1))
-  fi
-done < <(find "$APP/Contents/Resources/python" -type f \( -name "*.so" -o -name "*.dylib" -o -perm -u+x \) -print0)
-echo "signed $COUNT Mach-O files inside Resources/python"
-sign "$APP/Contents/MacOS/MemexInBrowserApp"
-sign "$APP"
-
-echo "==> verify"
-codesign --verify --strict --deep "$APP"
-echo "codesign --verify: ok"
+echo "Verified local app: $APP"

@@ -185,6 +185,7 @@ async function deleteMemory(result, item, button) {
         if (candidate.dataset.pageId === item.dataset.pageId) candidate.hidden = true;
       }
       status.textContent = "기억을 삭제했어요.";
+      document.dispatchEvent(new CustomEvent("mib-memory-deleted"));
     } else {
       status.textContent = memoryErrors[reply?.code] || "기억을 삭제하지 못했어요.";
     }

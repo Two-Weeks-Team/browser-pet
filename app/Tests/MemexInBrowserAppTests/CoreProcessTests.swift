@@ -15,7 +15,7 @@ final class CoreProcessTests: XCTestCase {
     }
 
     /// A stand-in for python that ignores its arguments and runs until terminated.
-    private func fakePython() throws -> URL {
+    private func fakeCore() throws -> URL {
         let url = dir.appendingPathComponent("python3")
         try "#!/bin/sh\nexec sleep 30\n".write(to: url, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
@@ -43,7 +43,7 @@ final class CoreProcessTests: XCTestCase {
 
 
     func testMemoryKeyReachesCoreThroughStandardInput() throws {
-        let script = dir.appendingPathComponent("python3-key")
+        let script = dir.appendingPathComponent("core-key")
         let body = """
         #!/bin/sh
         cat > "$MIB_HOME/payload"
@@ -53,7 +53,7 @@ final class CoreProcessTests: XCTestCase {
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let key = Data(repeating: 49, count: 32)
-        let core = CoreProcess(python: script, home: dir, memoryKey: key)
+        let core = CoreProcess(executable: script, home: dir, memoryKey: key)
         defer { core.stop() }
         try core.start()
         let argsFile = dir.appendingPathComponent("arguments")
@@ -70,7 +70,7 @@ final class CoreProcessTests: XCTestCase {
     /// Quitting from outside the menu (AppleScript, logout, restart) must stop the core too.
     func testCoreStopsWhenAppWillTerminate() throws {
         let center = NotificationCenter()
-        let core = CoreProcess(python: try fakePython(), home: dir)
+        let core = CoreProcess(executable: try fakeCore(), home: dir)
         core.stopOnTermination(center: center)
         try core.start()
         XCTAssertTrue(core.isRunning)
@@ -81,7 +81,7 @@ final class CoreProcessTests: XCTestCase {
     /// A core that does not exit on SIGTERM (hung) is killed after the timeout instead of blocking forever.
     func testStopKillsACoreThatDoesNotExit() throws {
         let script = try stubbornPython()
-        let core = CoreProcess(python: script, home: dir)
+        let core = CoreProcess(executable: script, home: dir)
         try core.start()
         let pid = try XCTUnwrap(core.pid)
         try waitUntilStubborn(script)
@@ -95,7 +95,7 @@ final class CoreProcessTests: XCTestCase {
     /// Restarting waits for the old core off the main thread, then starts a new one.
     func testRestartStartsANewCoreAfterTheOldOneExits() async throws {
         let script = try stubbornPython()
-        let core = CoreProcess(python: script, home: dir)
+        let core = CoreProcess(executable: script, home: dir)
         try core.start()
         let old = try XCTUnwrap(core.pid)
         try waitUntilStubborn(script)
@@ -124,7 +124,7 @@ final class CoreProcessTests: XCTestCase {
     /// and the core counts as running until then.
     func testOverlappingStopsWaitForTheFirst() async throws {
         let script = try stubbornPython()
-        let core = CoreProcess(python: script, home: dir)
+        let core = CoreProcess(executable: script, home: dir)
         try core.start()
         let old = try XCTUnwrap(core.pid)
         try waitUntilStubborn(script)
@@ -139,7 +139,7 @@ final class CoreProcessTests: XCTestCase {
     /// start() during a stop waits for the old core to exit before it starts a new one.
     func testStartDuringAStopWaitsForTheOldCore() async throws {
         let script = try stubbornPython()
-        let core = CoreProcess(python: script, home: dir)
+        let core = CoreProcess(executable: script, home: dir)
         try core.start()
         let old = try XCTUnwrap(core.pid)
         try waitUntilStubborn(script)

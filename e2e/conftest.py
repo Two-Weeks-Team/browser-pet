@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -31,7 +32,7 @@ from memex_in_browser.paths import db_path, socket_path, soul_path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "extension"
-ARTIFACTS = ROOT / "e2e" / "artifacts"
+ARTIFACTS = Path(os.environ.get("MIB_E2E_ARTIFACTS", ROOT / "e2e" / "artifacts"))
 FIXTURE_PAGE = (ROOT / "e2e" / "fixtures" / "page.html").read_bytes()
 # A, B and C are the three profiles of criterion ①. D holds the typing tests, which fill its hourly cap
 # first, so their speech never uses up a bubble another test needs. Within a profile every test makes
@@ -44,6 +45,7 @@ PROFILES = ("A", "B", "C", "D", "E")
 # <user-data-dir>/NativeMessagingHosts; "browser" alone does not connect. See docs/M1_ACCEPTANCE.md.
 NM_MODE = os.environ.get("MIB_E2E_NM", "user-data")
 HEADLESS = os.environ.get("MIB_E2E_HEADED") != "1"
+SPEECH_KEY = b"m" * 32
 
 
 def wait(pred, timeout: float, interval: float = 0.1):
@@ -95,7 +97,12 @@ class Env:
 
 def spawn_core(h: Path, log: Path, *, memory_key: bytes | None = None) -> subprocess.Popen:
     env = dict(os.environ, MIB_HOME=str(h))
-    args = [sys.executable, "-m", "memex_in_browser.cli", "run"]
+    if memory_key is None and env.get("MIB_E2E_NATIVE_SPEECH") == "1":
+        memory_key = SPEECH_KEY
+    if native := os.environ.get("MIB_E2E_NATIVE_CORE"):
+        args = [str(Path(native).resolve(strict=True)), "run"]
+    else:
+        args = [sys.executable, "-m", "memex_in_browser.cli", "run"]
     if memory_key is not None:
         args.append("--memory-key-stdin")
     with open(log, "ab") as out:
@@ -158,6 +165,11 @@ def revisit_facts(title="테스트 페이지", profile_name="업무"):
 
 def db(env: Env) -> sqlite3.Connection:
     # Read-only look at the speech log for assertions; the core stays the only writer.
+    if os.environ.get("MIB_E2E_NATIVE_SPEECH") == "1":
+        from sqlcipher3 import dbapi2
+        connection = dbapi2.connect(f"file:{env.h / 'memory.sqlite3'}?mode=ro", uri=True)
+        connection.execute(f"""PRAGMA key = "x'{SPEECH_KEY.hex()}'" """)
+        return connection
     return sqlite3.connect(f"file:{db_path(env.h)}?mode=ro", uri=True)
 
 
@@ -281,7 +293,7 @@ def _keep_logs_and_uninstall(e: Env, browsers, extra) -> None:
         uninstall_host(h=e.h, browsers=browsers, extra_dirs=extra)
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def env():
     # Every resource registers its cleanup as soon as it exists, so a failure while setting up
     # (installing the host, starting Playwright, launching a profile) still stops and removes it.
@@ -309,9 +321,35 @@ def env():
         browsers = ("chromium", "chrome-for-testing") if NM_MODE in ("both", "browser") else ()
         extra = [e.user_data[n] / "NativeMessagingHosts" for n in PROFILES] if NM_MODE in ("both", "user-data") else []
         _refuse_existing_manifests(browsers)
-        cleanup.callback(_keep_logs_and_uninstall, e, browsers, extra)
-        e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
-                                  extra_dirs=extra, launch=())
+        if native_app := os.environ.get("MIB_E2E_NATIVE_APP"):
+            app = Path(native_app).resolve(strict=True)
+            native_relay = app / "Contents/MacOS/mib-relay"
+            flags = [arg for directory in extra for arg in ("--manifest-dir", str(directory))]
+            assert flags and not browsers, "this fixture installs into the isolated Chrome directories"
+            cleanup.callback(
+                subprocess.run, [native_relay, "uninstall-host", "--home", str(h)], check=True
+            )
+            result = subprocess.run(
+                [native_relay, "install-host", "--home", str(h), "--app", str(app), *flags],
+                capture_output=True, check=True, text=True,
+            )
+            e.nm_paths = [Path(line) for line in result.stdout.splitlines()]
+            # This fixture controls restarts and supplies its own test key. The separate
+            # app-launch acceptance uses the installed launch config as written.
+            config_path = h / "relay.json"
+            config = json.loads(config_path.read_text())
+            config["launch"] = []
+            config_path.write_text(json.dumps(config) + "\n")
+        else:
+            cleanup.callback(_keep_logs_and_uninstall, e, browsers, extra)
+            e.nm_paths = install_host(extension_id=ext_id, h=h, python=Path(sys.executable), browsers=browsers,
+                                      extra_dirs=extra, launch=())
+            if relay := os.environ.get("MIB_E2E_NATIVE_RELAY"):
+                relay = Path(relay).resolve(strict=True)
+                wrapper = h / "bin" / "mib-relay"
+                wrapper.write_text(
+                    f'#!/bin/sh\nexport MIB_HOME={shlex.quote(str(h))}\nexec {shlex.quote(str(relay))} "$@"\n'
+                )
 
         pw = sync_playwright().start()
         cleanup.callback(pw.stop)

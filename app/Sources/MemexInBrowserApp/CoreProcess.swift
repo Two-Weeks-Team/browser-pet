@@ -9,13 +9,12 @@ enum CoreProcessError: LocalizedError {
     }
 }
 
-/// Starts and stops the Python core (`python -m memex_in_browser.cli run`).
+/// Starts and stops the bundled local core.
 final class CoreProcess: @unchecked Sendable {
     static let alreadyRunningExitCode: Int32 = 3
-    /// -I: ignore PYTHON* variables and the user's site-packages; -B: write no .pyc into the signed bundle.
-    static let arguments = ["-I", "-B", "-m", "memex_in_browser.cli", "run"]
+    static let arguments = ["run"]
 
-    private let python: URL
+    private let executable: URL
     private let home: URL
     private let memoryKey: Data?
     private var process: Process?
@@ -25,16 +24,16 @@ final class CoreProcess: @unchecked Sendable {
     private(set) var lastExitCode: Int32?
     private var terminationObserver: NSObjectProtocol?
 
-    init(python: URL, home: URL, memoryKey: Data? = nil) {
-        self.python = python
+    init(executable: URL, home: URL, memoryKey: Data? = nil) {
+        self.executable = executable
         self.home = home
         self.memoryKey = memoryKey
     }
 
-    static func pythonURL(environment: [String: String], resources: URL?) -> URL {
-        if let p = environment["MIB_PYTHON"], !p.isEmpty { return URL(fileURLWithPath: p) }
-        let base = resources ?? Bundle.main.resourceURL ?? URL(fileURLWithPath: "/")
-        return base.appendingPathComponent("python/bin/python3")
+    static func coreURL(environment: [String: String], executable: URL?) -> URL {
+        if let path = environment["MIB_CORE"], !path.isEmpty { return URL(fileURLWithPath: path) }
+        let appExecutable = executable ?? Bundle.main.executableURL ?? URL(fileURLWithPath: "/MemexInBrowserApp")
+        return appExecutable.deletingLastPathComponent().appendingPathComponent("mib-core")
     }
 
     /// Exit code 3 means another core already serves this data folder: not an error.
@@ -58,7 +57,7 @@ final class CoreProcess: @unchecked Sendable {
         }
         if let p = process, p.isRunning { return }
         let p = Process()
-        p.executableURL = python
+        p.executableURL = executable
         let keyPipe = memoryKey.map { _ in Pipe() }
         p.arguments = Self.arguments + (keyPipe == nil ? [] : ["--memory-key-stdin"])
         var env = ProcessInfo.processInfo.environment
@@ -124,7 +123,7 @@ final class CoreProcess: @unchecked Sendable {
         lock.unlock()
         var outlived = false
         if p.isRunning {
-            p.terminate()  // SIGTERM: the core removes its socket and exits 0
+            p.terminate()
             if !Self.waitForExit(p, timeout: timeout) {
                 kill(p.processIdentifier, SIGKILL)
                 outlived = !Self.waitForExit(p, timeout: 2)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when the version differs between pyproject, the extension manifest, Info.plist and CHANGELOG.
+"""Fail when the version differs across the native packages, extension manifest, Info.plist and CHANGELOG.
 
 See docs/VERSIONING.md ("One version everywhere").
 """
@@ -33,12 +33,12 @@ def main(argv: list[str] | None = None) -> int:
     root = parser.parse_args(argv).root
     manifest = json.loads((root / "extension/manifest.json").read_text(encoding="utf-8"))
     found = {
-        "core/pyproject.toml": tomllib.loads((root / "core/pyproject.toml").read_text(encoding="utf-8"))["project"][
-            "version"
-        ],
         "extension/manifest.json": manifest.get("version_name", manifest["version"]),
         "app/Info.plist": plistlib.loads((root / "app/Info.plist").read_bytes())["CFBundleShortVersionString"],
     }
+    for member in ("core", "reading-rules", "relay"):
+        package = f"native/{member}/Cargo.toml"
+        found[package] = tomllib.loads((root / package).read_text(encoding="utf-8"))["package"]["version"]
     released = changelog_version(root / "CHANGELOG.md")
     if released is not None:
         found["CHANGELOG.md"] = released

@@ -19,9 +19,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Install core
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+          rustup override set 1.100.0
+      - name: Native core and relay
+        run: |
+          cargo fmt --manifest-path native/Cargo.toml --all -- --check
+          cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets --all-features -- -D warnings
+          cargo test --locked --manifest-path native/Cargo.toml --workspace
+      - name: Build extension rules
+        run: |
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+          scripts/build_reading_rules.sh
+      - name: Install M2a comparison core
         run: python -m pip install -e "core[dev]"
-      - name: Core tests
+      - name: M2a comparison tests
         run: python -m pytest core/tests -q
       - name: Extension tests
         run: node --test 'extension/tests/*.test.js'

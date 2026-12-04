@@ -17,7 +17,7 @@ final class AppModel: ObservableObject {
     init() {
         let env = ProcessInfo.processInfo.environment
         home = Paths.home(environment: env)
-        core = CoreProcess(python: CoreProcess.pythonURL(environment: env, resources: Bundle.main.resourceURL),
+        core = CoreProcess(executable: CoreProcess.coreURL(environment: env, executable: Bundle.main.executableURL),
                            home: home, memoryKey: try? MemoryKeychain.loadOrCreate(home: home))
         client = CoreClient(socketPath: Paths.socket(home: home).path)
         core.stopOnTermination()

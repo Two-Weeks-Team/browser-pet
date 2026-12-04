@@ -6,8 +6,8 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 |---|---|---|
 | M0 Measurements | none | Text, index and image baselines complete. |
 | M1 Soul | 0.1.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0). Isolated and usual Chrome checks passed. |
-| M2a Memory: capture and search | 0.2.0 | In development |
-| M2b Memory: wiki, feed record, dashboard | 0.3.0 | Planned |
+| M2a Memory: capture and search | 0.2.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.2.0). Usual Chrome first-memory check passed. |
+| M2b Memory: wiki, feed record, dashboard | 0.3.0 | [Release stage](https://github.com/Two-Weeks-Team/memex-in-browser/milestone/3) |
 | M2c First installable release | 0.4.0 | Planned |
 | M3 Harness | 0.5.0 | Planned |
 | M4 Voice | 0.6.0 | Planned |
@@ -122,7 +122,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 ## M2b Memory: wiki, feed record, dashboard — 0.3.0
 
-**Scope.** Topic grouping, wiki writing with a source-link check, YouTube impression and click recording, video topics and source categories for visits from search results, the four dashboard views (topic flow, wiki topics, YouTube comparison, share by profile), and the Wiki updated and Feed result rules. The wiki model is a local open-weight model downloaded and run by the app; connecting to a local runtime you already have (Ollama, LM Studio) on localhost is an option. There is no automatic fallback to an external API.
+**Scope.** Topic grouping, wiki writing with a source-link check, opt-in YouTube impression and click recording with per-profile deletion, video topics and source categories for visits from search results, the four dashboard views (topic flow, wiki topics, YouTube comparison, share by profile), and the Wiki updated and Feed result rules. The Mac app runs the pinned open-weight wiki model locally. Model setup downloads its verified files before use. Wiki generation stays on the Mac.
 
 **Exit criteria**
 
