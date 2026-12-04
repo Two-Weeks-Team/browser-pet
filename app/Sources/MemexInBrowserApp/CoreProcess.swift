@@ -17,6 +17,7 @@ final class CoreProcess: @unchecked Sendable {
 
     private let python: URL
     private let home: URL
+    private let memoryKey: Data?
     private var process: Process?
     private var stopDone: DispatchGroup?  // set while a stop is under way; start() and a second stop wait on it
     private var dying: Process?  // an old core still alive after stop's last wait (SIGKILL normally ends it)
@@ -24,9 +25,10 @@ final class CoreProcess: @unchecked Sendable {
     private(set) var lastExitCode: Int32?
     private var terminationObserver: NSObjectProtocol?
 
-    init(python: URL, home: URL) {
+    init(python: URL, home: URL, memoryKey: Data? = nil) {
         self.python = python
         self.home = home
+        self.memoryKey = memoryKey
     }
 
     static func pythonURL(environment: [String: String], resources: URL?) -> URL {
@@ -57,11 +59,12 @@ final class CoreProcess: @unchecked Sendable {
         if let p = process, p.isRunning { return }
         let p = Process()
         p.executableURL = python
-        p.arguments = Self.arguments
+        let keyPipe = memoryKey.map { _ in Pipe() }
+        p.arguments = Self.arguments + (keyPipe == nil ? [] : ["--memory-key-stdin"])
         var env = ProcessInfo.processInfo.environment
         env["MIB_HOME"] = home.path
         p.environment = env
-        p.standardInput = FileHandle.nullDevice
+        p.standardInput = keyPipe.map { $0 as Any } ?? FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         p.terminationHandler = { [weak self] proc in
@@ -69,8 +72,12 @@ final class CoreProcess: @unchecked Sendable {
             self?.lastExitCode = proc.terminationStatus
             self?.lock.unlock()
         }
+        defer { try? keyPipe?.fileHandleForWriting.close() }
         try p.run()
         process = p
+        if let key = memoryKey, let writer = keyPipe?.fileHandleForWriting {
+            try writer.write(contentsOf: key)
+        }
     }
 
     var isRunning: Bool {

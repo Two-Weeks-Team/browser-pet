@@ -41,6 +41,32 @@ final class CoreProcessTests: XCTestCase {
         }
     }
 
+
+    func testMemoryKeyReachesCoreThroughStandardInput() throws {
+        let script = dir.appendingPathComponent("python3-key")
+        let body = """
+        #!/bin/sh
+        cat > "$MIB_HOME/payload"
+        printf '%s\\n' "$@" > "$MIB_HOME/arguments"
+        exec sleep 30
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let key = Data(repeating: 49, count: 32)
+        let core = CoreProcess(python: script, home: dir, memoryKey: key)
+        defer { core.stop() }
+        try core.start()
+        let argsFile = dir.appendingPathComponent("arguments")
+        let deadline = Date().addingTimeInterval(3)
+        while !FileManager.default.fileExists(atPath: argsFile.path), Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("payload")), key)
+        let args = try String(contentsOf: argsFile, encoding: .utf8)
+        XCTAssertEqual(args.split(whereSeparator: \.isNewline).last, "--memory-key-stdin")
+        XCTAssertFalse(args.contains(String(repeating: "1", count: 32)))
+    }
+
     /// Quitting from outside the menu (AppleScript, logout, restart) must stop the core too.
     func testCoreStopsWhenAppWillTerminate() throws {
         let center = NotificationCenter()

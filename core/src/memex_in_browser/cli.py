@@ -52,13 +52,13 @@ def request(h: Path, msg: dict, reply_type: str, timeout: float = 5.0) -> dict:
         s.close()
 
 
-def _run(h: Path) -> int:
+def _run(h: Path, memory_key: bytes | None = None) -> int:
     async def main() -> None:
         task = asyncio.current_task()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, task.cancel)
-        await serve(h)
+        await serve(h, memory_key=memory_key)
 
     try:
         asyncio.run(main())
@@ -85,7 +85,8 @@ def _print_status(st: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mib")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("run", help="run the core in the foreground")
+    p_run = sub.add_parser("run", help="run the core in the foreground")
+    p_run.add_argument("--memory-key-stdin", action="store_true", help=argparse.SUPPRESS)
     p_status = sub.add_parser("status", help="show the running core's status")
     p_status.add_argument("--json", action="store_true")
     p_inject = sub.add_parser("inject", help="send a speech candidate (testing)")
@@ -93,9 +94,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("paths", help="print the data folder paths")
     args = parser.parse_args(argv)
 
-    h = home()
     if args.cmd == "run":
-        return _run(h)
+        memory_key = sys.stdin.buffer.read(33) if args.memory_key_stdin else None
+        if memory_key is not None and len(memory_key) != 32:
+            print("mib: expected a 32-byte memory key", file=sys.stderr)
+            return 2
+        return _run(home(), memory_key)
+    h = home()
     if args.cmd == "paths":
         print(json.dumps({
             "home": str(h), "socket": str(socket_path(h)), "lock": str(lock_path(h)), "db": str(db_path(h)),

@@ -854,3 +854,14 @@ async def test_memory_requests_without_a_key_report_unavailable(core):
         }
     finally:
         await client.close()
+
+
+def test_cli_rejects_a_short_memory_key_before_creating_a_store(tmp_home):
+    result = subprocess.run(
+        [*CORE, "run", "--memory-key-stdin"],
+        env={**os.environ, "MIB_HOME": str(tmp_home)},
+        input=b"x" * 31, capture_output=True, timeout=4,
+    )
+    assert result.returncode == 2
+    assert b"expected a 32-byte memory key" in result.stderr
+    assert not (tmp_home / "memory.sqlite3").exists()
