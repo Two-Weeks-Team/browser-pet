@@ -8,8 +8,8 @@ The stages build from the cat's behaviour and personal memory to AI access, voic
 | M1 Soul | 0.1.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.1.0). Isolated and usual Chrome checks passed. |
 | M2a Memory: capture and search | 0.2.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.2.0). Usual Chrome first-memory check passed. |
 | M2b Memory: wiki, feed record, dashboard | 0.3.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.3.0). |
-| M2c First installable release | 0.4.0 | [Release stage](https://github.com/Two-Weeks-Team/memex-in-browser/milestone/4) |
-| M3 Harness | 0.5.0 | Planned |
+| M2c First installable release | 0.4.0 | [Released](https://github.com/Two-Weeks-Team/memex-in-browser/releases/tag/v0.4.0). |
+| M3 Harness | 0.5.0 | [Local acceptance recorded](M3_ACCEPTANCE.md). [Milestone](https://github.com/Two-Weeks-Team/memex-in-browser/milestone/5) · [Public releases](https://github.com/Two-Weeks-Team/memex-in-browser/releases). |
 | M4 Voice | 0.6.0 | Planned |
 | M5a Shared project memory | 0.7.0 | Planned |
 | M5b Family memory | 0.8.0 | Planned |
@@ -165,9 +165,17 @@ Text comes from templates filled with values from the evidence records; numbers,
 7. Five pages with hidden instructions trigger zero actions.
 8. On the installed app and Google Chrome, finish a practical autonomous verification run with at least 120 minutes of active work within a 180-minute end-to-end limit. Show progress and store evidence and proposals for every required task. Retrieve the record from a fresh session with prior memory disabled and match the retrieval to the exposure log. Use a retrieved proposal to reproduce an issue, take action and record the before-and-after evidence. Verify both the installed candidate and the run evidence independently. [Autonomous-use acceptance](superpowers/plans/2026-12-05-m3-autonomous-use.md)
 
-**Verification.** Connect fresh Claude Code and Codex sessions to a synthetic library. Check tool availability before and after enabling access, match all 50 calls against the exposure log, and query for excluded fixtures. Test send and cancel for both external MCP results and hand-offs. Verify the destination and payload at the outbound boundary. For criteria 6 and 7, compare the browser action log and final page state across the confirmation and hidden-instruction fixtures.
+**Verification.** Connect fresh Claude Code and Codex sessions to a synthetic library. Check tool availability before and after enabling access, match all 50 calls against the exposure log, and query for excluded fixtures. For a client that sends results to a hosted model, preview the exact outgoing payload and destination even when the client runs locally. Test send and cancel for both external MCP results and hand-offs, and verify the destination and payload at the outbound boundary. For criteria 6 and 7, compare the browser action log and final page state across the confirmation and hidden-instruction fixtures.
 
 Record the client, tool, record ID and time in the exposure log. Resolve record content through the existing access checks when a person follows a log entry.
+
+### Recorded status
+
+The signed candidate `49da9601ba9b1bbb3adceabfd03a06feb0ba0461` passed nine of nine installed checks in 150m 33s of active work. The [M3 acceptance record](M3_ACCEPTANCE.md) summarizes criteria 1–8, including default-off discovery, scoped MCP results and exposure, excluded fixtures, Chrome confirmations, the installed validation run, and retrieval and revocation after restart.
+
+Claude Code returned an approved synthetic record and withheld it when cancelled on the earlier candidate `ad2d35e`. Direct Claude Code use on the final candidate was unrun because its temporary plugin required a person's activation. The final signed core and Codex provided separate approval and revocation evidence. The AI connection window could show a read error if opened before the core finished starting.
+
+See [PR checks](https://github.com/Two-Weeks-Team/memex-in-browser/pull/7/checks), [main CI](https://github.com/Two-Weeks-Team/memex-in-browser/actions/workflows/ci.yml?query=branch%3Amain), the [milestone](https://github.com/Two-Weeks-Team/memex-in-browser/milestone/5), and [public releases](https://github.com/Two-Weeks-Team/memex-in-browser/releases) for release status.
 
 ## M4 Voice — 0.6.0
 
