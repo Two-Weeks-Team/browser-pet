@@ -6,15 +6,19 @@ The signed Apple Silicon candidate was `8d8bca1ce9494a6367f9a1655484c8dbfd6d8c59
 
 Both Codex and Claude Code used the signed app's isolated synthetic library. The Codex check withheld a cancelled result and delivered the exact approved response. Claude Code retrieved one approved synthetic record and was denied the same search after revocation. Temporary grants and client registrations were removed. The interruption check preserved the last committed journal event and displayed the interrupted state after restart. A separate stop check recorded that the isolated app and core had exited.
 
+### General autonomous-use acceptance
+
+Roadmap acceptance criterion 8 is still pending for this release candidate. Run `46b59e56` is exercising the same signed candidate with a newly approved nine-check plan in a separate isolated profile. That plan fixes the workload at 185,000 documents, 6,000 chart images and 6,000 wiki fixtures. Acceptance requires at least 120 minutes of active work and no more than 180 minutes elapsed, including saved results and the proposal. The proposal and its evidence must also be retrieved and verified from a fresh client.
+
 ### Full-corpus stress measurement
 
-The supervised run saved its report after 2h 59m 55.047s, with eight checks passed and the corpus check incomplete at the configured deadline. The same encrypted corpus then continued under the same signed core. At the 180-minute boundary, all 190,000 documents were indexed, 16,378 of 19,000 images were indexed, and 2,622 images remained with zero errors. The last successful status from the original core and the first successful status from the resumed core were 8.519s apart.
+Supervised run `3a7e5072` saved its report after 2h 59m 55.047s, with eight checks passed and the corpus check incomplete at the configured deadline. A new process from the same signed core binary reopened the same encrypted corpus. The database snapshot at supervisor shutdown, about five seconds before 180 minutes, held all 190,000 indexed documents, 16,378 indexed images and 2,622 pending images with zero errors. The first status from the new process was about two seconds after 180 minutes and also showed 2,622 pending images and zero errors. The last successful status from the original core and the first successful status from the resumed core were 8.519s apart.
 
 All 190,000 documents and 19,000 images finished indexing with zero pending records and zero embedding errors. Indexing finished 2h 59m 7.006s after the corpus check started, or 3h 7m 55.422s after the supervised plan started. After restarting the signed core on the same database, 120 of 120 keyword queries and 24 of 24 meaning queries retrieved the expected sources. The image query returned five valid chart sources. These retrieval checks finished 3h 8m 16.091s after the plan started.
 
 ### Recovery and fresh retrieval
 
-The signed app showed the supervisor's deadline report and the stored proposal. All 31 stored events matched the original journal before and after restarting the app and core. A fresh local Qwen client recovered the same run and proposed action. Six returned reads matched the exposure log, and revocation denied later requests. Replaying the proposed action with the same synthetic fixture verified that a new client was first denied and could then retrieve the scoped record after an explicit grant.
+The signed app showed the supervisor's deadline report and the stored proposal. All 31 stored events matched the original journal before and after restarting the app and core. A fresh local Qwen client recovered the same run and proposed action. Six returned reads matched the exposure log, and revocation denied later requests. The proposal replay used the same synthetic fixture with a deliberately revoked grant. A new client was first denied and could then retrieve the scoped record after an explicit grant.
 
 ## Historical candidate
 
