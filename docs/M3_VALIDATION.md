@@ -40,6 +40,6 @@ The JSON plan records the objective, exact commit and version, absolute workspac
 "$MIB_APP_PATH/Contents/MacOS/mib-core" validation run plan.json --approve EXACT_SHA256_FROM_PREVIEW
 ```
 
-Open **검증 실행** from the candidate app menu to see the current step, elapsed time, result and evidence. Use **실행 중지** to stop the running check and its process group. The CLI alternative is `validation stop RUN_ID`. The journal and evidence stay under `$MIB_HOME/validation/RUN_ID`. Memex replays journal entries through the last committed position and reports a run as interrupted if its supervisor exits before saving a terminal result.
+Open **검증 실행** from the candidate app menu to see the current step, elapsed time, result and evidence. Use **실행 중지** to stop the running check and its process group. The CLI alternative is `validation stop RUN_ID`. The journal and evidence stay under `$MIB_HOME/validation/RUN_ID`. Memex replays journal entries through the last committed position and reports a run as interrupted if its supervisor exits before saving a terminal result. A forced `SIGKILL` can leave the running check alive after the run is marked interrupted.
 
 An acceptance plan includes all nine named checks. Its timings and corpus sizes should be based on measured representative work. It passes the time requirement when the union of work intervals is at least 120 minutes and the report and proposal are saved within the approved limit of at most 180 minutes. [Acceptance plan](superpowers/plans/2026-12-05-m3-autonomous-use.md)

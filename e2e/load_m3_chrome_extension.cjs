@@ -35,8 +35,11 @@ const chrome = spawn("/Applications/Google Chrome.app/Contents/MacOS/Google Chro
   `--user-data-dir=${profile}`, "--no-default-browser-check", "--no-first-run",
   "--disable-background-networking", "--no-startup-window",
   "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
-  ...(hold ? ["--remote-debugging-address=127.0.0.1","--remote-debugging-port=0",
-    "--host-resolver-rules=MAP *.fixture.test ~NOTFOUND"] : []),
+  ...(hold ? ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+    "--host-resolver-rules=MAP *.fixture.test ~NOTFOUND",
+    // CDP displays the side panel document as a tab while the fixture stays active.
+    "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows"] : []),
 ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 
 const replies = new Map();

@@ -238,11 +238,14 @@ def prove_browser_controls(context, view):
     fixture.bring_to_front()
 
     def propose(kind):
+        # Keep the form active while filling it. Scroll and highlight must capture
+        # the fixture as the active tab when the extension handles the submit event.
+        view.bring_to_front()
         view.locator("#browser-action-kind").select_option(kind)
         view.locator("#browser-action-url").fill(URL)
         if kind != "open":
             view.locator("#browser-action-quote").fill(QUOTE)
-        fixture.bring_to_front()
+            fixture.bring_to_front()
         view.locator("#browser-action button[type=submit]").evaluate("button => button.click()")
         summary = view.locator("#browser-action-preview-text")
         expect(summary).to_be_visible(timeout=15000)
@@ -255,7 +258,7 @@ def prove_browser_controls(context, view):
         view.locator(f"#browser-action-{button}").evaluate("button => button.click()")
         try:
             expect(view.locator("#browser-action-result")).to_have_text(
-                "동작을 실행했어요." if approved else "동작을 취소했어요.", timeout=6000,
+                "동작을 실행했어요." if approved else "동작을 취소했어요.", timeout=15000,
             )
         except AssertionError:
             state = view.evaluate("""async ({url, quote}) => {
