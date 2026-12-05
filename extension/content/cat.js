@@ -264,9 +264,17 @@
       return;
     }
     if (msg.type === "approved_page_action") {
-      const trusted = sender.id === chrome.runtime.id && msg.url === location.href && !gate.removed;
-      reply({ ok: trusted && (msg.kind === "scroll" || msg.kind === "highlight")
-        && locateQuote(msg.quote, msg.kind === "highlight") });
+      if (sender.id !== chrome.runtime.id || gate.removed) {
+        reply({ ok: false, reason: "unavailable" });
+        return;
+      }
+      if (msg.url !== location.href) {
+        reply({ ok: false, reason: "source_changed" });
+        return;
+      }
+      const ok = (msg.kind === "scroll" || msg.kind === "highlight")
+        && locateQuote(msg.quote, msg.kind === "highlight");
+      reply({ ok, reason: ok ? undefined : "quote_not_found" });
       return;
     }
     if (gate.removed && msg.type !== "resync") return;

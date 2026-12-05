@@ -157,7 +157,7 @@ fn project(events: &[Event]) -> StoreResult<Projection> {
                 evidence,
             } if matches!(
                 outcome.as_str(),
-                "passed" | "failed" | "stopped" | "deadline"
+                "passed" | "failed" | "stopped" | "interrupted" | "deadline"
             ) && valid_text(expected, 1200)
                 && valid_text(observed, 1200)
                 && valid_evidence(evidence) =>
@@ -179,7 +179,7 @@ fn project(events: &[Event]) -> StoreResult<Projection> {
             } if projection.current.is_none()
                 && matches!(
                     reason.as_str(),
-                    "complete" | "stopped" | "deadline" | "error"
+                    "complete" | "stopped" | "interrupted" | "deadline" | "error"
                 )
                 && valid_text(report, 3000)
                 && (reason != "complete" || projection.outcomes.len() == checks.len())

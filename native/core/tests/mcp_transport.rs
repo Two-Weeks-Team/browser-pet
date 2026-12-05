@@ -29,6 +29,17 @@ fn an_unconfigured_client_discovers_no_memory_tools() {
 }
 
 fn query_stdio(home: &Path, token: Option<&str>, operations: &[(&str, Value)]) -> Vec<Value> {
+    let mut messages = vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    ];
+    for (i, (method, params)) in operations.iter().enumerate() {
+        messages.push(json!({"jsonrpc":"2.0","id":i+2,"method":method,"params":params}));
+    }
+    raw_stdio(home, token, messages)
+}
+
+fn raw_stdio(home: &Path, token: Option<&str>, messages: Vec<Value>) -> Vec<Value> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mib-core"));
     command
         .arg("mcp")
@@ -43,19 +54,8 @@ fn query_stdio(home: &Path, token: Option<&str>, operations: &[(&str, Value)]) -
         .spawn()
         .unwrap();
     let mut input = server.stdin.take().unwrap();
-    for message in [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-    ] {
+    for message in messages {
         writeln!(input, "{message}").unwrap();
-    }
-    for (i, (method, params)) in operations.iter().enumerate() {
-        writeln!(
-            input,
-            "{}",
-            json!({"jsonrpc":"2.0","id":i+2,"method":method,"params":params})
-        )
-        .unwrap();
     }
     drop(input);
     let output = server.wait_with_output().unwrap();
@@ -68,6 +68,30 @@ fn query_stdio(home: &Path, token: Option<&str>, operations: &[(&str, Value)]) -
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+#[test]
+fn stateless_mcp_requests_discover_the_same_disabled_tools() {
+    let home = PathBuf::from(format!("/tmp/mib-mcp-{}", Uuid::new_v4().simple()));
+    let params = json!({"_meta":{
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}
+    }});
+    let replies = raw_stdio(
+        &home,
+        None,
+        vec![
+            json!({"jsonrpc":"2.0","method":"server/discover","id":1,"params":params}),
+            json!({"jsonrpc":"2.0","method":"tools/list","id":2,"params":params}),
+            json!({"jsonrpc":"2.0","method":"tools/list","id":3,"params":{"_meta":{
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28"
+            }}}),
+        ],
+    );
+    assert_eq!(replies[0]["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(replies[1]["result"]["tools"], json!([]));
+    assert_eq!(replies[1]["result"]["resultType"], "complete");
+    assert_eq!(replies[2]["error"]["code"], -32602);
 }
 
 fn search(query: &str) -> Value {

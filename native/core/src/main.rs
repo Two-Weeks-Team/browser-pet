@@ -621,11 +621,7 @@ fn build_wiki(core: &Mutex<Core>, profile: &str, message: &Value) -> Value {
     let selection = (|| -> io::Result<Option<String>> {
         let mut general = std::collections::BTreeMap::new();
         for (id, input) in screening {
-            if index.sensitive_wiki_source(&input.title, &input.body)? {
-                continue;
-            }
-            let answer = model.generate(&input.prompt, "screen")?;
-            if matches!(answer.trim().to_ascii_lowercase().as_str(), "no" | "no.") {
+            if wiki::permitted_source(&index, &mut model, &input)? {
                 general.insert(id, input.title);
             }
         }

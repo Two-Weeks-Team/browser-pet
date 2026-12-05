@@ -36,16 +36,24 @@ const browserActions = createBrowserActions({
     const { hidden_sites: hidden = [] } = await chrome.storage.local.get(["hidden_sites"]);
     return !hidden.includes(new URL(url).origin);
   },
-  async perform(action) {
+  async perform(action, { windowId, tabId }) {
     if (action.kind === "open") {
-      await chrome.tabs.create({ url: action.url });
+      await chrome.tabs.create({ url: action.url, windowId });
       return true;
     }
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (!tab?.url || tab.incognito || normalize_url(tab.url) !== normalize_url(action.url)) return false;
-    return (await chrome.tabs.sendMessage(tab.id, {
-      type: "approved_page_action", kind: action.kind, url: tab.url, quote: action.quote,
-    }, { frameId: 0 }))?.ok === true;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return "source_closed";
+    if (tab.incognito) return "unavailable";
+    if (tab.windowId !== windowId) return "source_window_changed";
+    if (tab.url && normalize_url(tab.url) !== normalize_url(action.url)) return "source_changed";
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, {
+        type: "approved_page_action", kind: action.kind, url: action.url, quote: action.quote,
+      }, { frameId: 0 });
+      return response?.ok === true ? true : response?.reason || "receiver_unavailable";
+    } catch (_) {
+      return "receiver_unavailable";
+    }
   },
 });
 let browserActionLog = Promise.resolve();
@@ -311,7 +319,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "browser_action_confirm": {
       if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
       const operation = msg.type === "browser_action_preview"
-        ? browserActions.prepare(msg.action, sender.url)
+        ? (Number.isInteger(msg.window_id) && msg.window_id >= 0
+          && (msg.action?.kind === "open" || (Number.isInteger(msg.tab_id) && msg.tab_id >= 0))
+          ? browserActions.prepare(msg.action, sender.url, { windowId: msg.window_id, tabId: msg.tab_id })
+          : Promise.resolve({ ok: false, reason: "unavailable" }))
         : browserActions.confirm(msg, sender.url);
       operation.then(result => {
         if (msg.type === "browser_action_confirm") logBrowserAction(result.kind || "unknown", result);

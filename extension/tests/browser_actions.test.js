@@ -9,7 +9,10 @@ test("no browser action runs until the exact preview is confirmed from the exten
   const actions = [];
   const actionsInChrome = createBrowserActions({
     panel, allowed: async value => value === url,
-    perform: async action => actions.push(action),
+    perform: async action => {
+      actions.push(action);
+      return true;
+    },
   });
   for (let i = 0; i < 10; ++i) {
     const preview = await actionsInChrome.prepare({ url, kind: "open" }, panel);

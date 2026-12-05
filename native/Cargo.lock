@@ -457,6 +457,7 @@ dependencies = [
  "fs2",
  "hmac",
  "image",
+ "libc",
  "mib-reading-rules",
  "regex",
  "rusqlite",

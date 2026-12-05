@@ -4,7 +4,7 @@ const LIFETIME = 30_000;
 export function createBrowserActions({ panel, allowed, perform, now = Date.now }) {
   const pending = new Map();
   return {
-    async prepare(input, source) {
+    async prepare(input, source, target) {
       if (source !== panel || !KINDS.has(input?.kind) || typeof input.url !== "string" || input.url.length > 4096) {
         return { ok: false, reason: "unavailable" };
       }
@@ -21,7 +21,7 @@ export function createBrowserActions({ panel, allowed, perform, now = Date.now }
       }
       if (pending.size >= 20) return { ok: false, reason: "busy" };
       const ticket = crypto.randomUUID();
-      pending.set(ticket, { action, expires: now() + LIFETIME });
+      pending.set(ticket, { action, target, expires: now() + LIFETIME });
       return { ok: true, ticket, preview: { ...action } };
     },
 
@@ -34,7 +34,8 @@ export function createBrowserActions({ panel, allowed, perform, now = Date.now }
       }
       const { kind } = item.action;
       if (!await allowed(item.action.url, item.action.quote)) return { ok: false, reason: "excluded", kind };
-      return (await perform(item.action)) === false ? { ok: false, reason: "source_not_open", kind } : { ok: true, kind };
+      const result = await perform(item.action, item.target);
+      return result === true ? { ok: true, kind } : { ok: false, reason: result || "source_not_open", kind };
     },
   };
 }

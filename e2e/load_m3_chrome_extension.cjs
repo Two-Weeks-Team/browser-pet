@@ -2,21 +2,38 @@
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const readline = require("node:readline");
 
-const [profileArg, extensionArg] = process.argv.slice(2);
+const [profileArg, extensionArg, mode, ready] = process.argv.slice(2);
 if (!profileArg || !extensionArg) throw new Error("usage: node load_m3_chrome_extension.cjs PROFILE EXTENSION");
 const profile = fs.realpathSync(profileArg);
 const extension = fs.realpathSync(extensionArg);
 if (!fs.existsSync(path.join(path.dirname(profile), ".memex-validation"))
-    || fs.lstatSync(path.join(profile, "SingletonLock"), { throwIfNoEntry: false })
     || !fs.existsSync(path.join(profile, "NativeMessagingHosts", "dev.memexinbrowser.relay.json"))) {
   throw new Error("Expected a closed, registered Chrome QA profile");
 }
+const lock = path.join(profile, "SingletonLock");
+if (fs.lstatSync(lock, { throwIfNoEntry: false })) {
+  const match = fs.readlinkSync(lock).match(/-(\d+)$/);
+  if (!match) throw new Error("Unrecognized Chrome QA lock");
+  try {
+    process.kill(Number(match[1]), 0);
+    throw new Error("The Chrome QA profile is still open");
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+    // Chrome itself will recover the stale singleton for this dedicated profile.
+  }
+}
+const hold = mode === "--hold";
+if (mode && !hold) throw new Error("Unknown Chrome QA mode");
+if (hold && !ready) throw new Error("Chrome hold mode needs an absolute readiness path");
 
 const chrome = spawn("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", [
   `--user-data-dir=${profile}`, "--no-default-browser-check", "--no-first-run",
   "--disable-background-networking", "--no-startup-window",
   "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
+  ...(hold ? ["--remote-debugging-address=127.0.0.1","--remote-debugging-port=0",
+    "--host-resolver-rules=MAP *.fixture.test ~NOTFOUND"] : []),
 ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 
 const replies = new Map();
@@ -50,8 +67,21 @@ function call(method, params = {}) {
 (async () => {
   const version = await call("Browser.getVersion");
   const installed = await call("Extensions.loadUnpacked", { path: extension });
+  if (hold) {
+    await call("Target.createTarget", { url: "about:blank", background: true });
+  }
   console.log(JSON.stringify({ chrome: version.product, extension_id: installed.id }));
-  await call("Browser.close");
+  if (hold) {
+    fs.writeFileSync(ready, JSON.stringify({ chrome: version.product, extension_id: installed.id }), { mode: 0o600 });
+    const input = readline.createInterface({ input: process.stdin });
+    input.once("line", () => {
+      input.close();
+      call("Browser.close").catch(() => chrome.kill("SIGTERM"));
+    });
+    chrome.once("exit", () => input.close());
+  } else {
+    await call("Browser.close");
+  }
 })().catch(error => {
   console.error(error.message);
   process.exitCode = 1;

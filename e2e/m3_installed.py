@@ -1,6 +1,8 @@
 """Exercise the approved M3 candidate with isolated synthetic data and packaged binaries."""
 
 from contextlib import contextmanager
+import base64
+import io
 import hashlib
 import json
 import os
@@ -11,6 +13,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -20,8 +23,7 @@ CHROME_PROFILE = Path(os.environ["MIB_VALIDATION_PROFILE"]).resolve()
 ARTIFACTS = Path(os.environ["MIB_E2E_ARTIFACTS"]).resolve()
 MACOS = BUNDLE / "Contents/MacOS"
 APP = MACOS / "MemexInBrowserApp"
-CORE = MACOS / "mib-core"
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+CORE = Path(os.environ.get("MIB_E2E_NATIVE_CORE", MACOS / "mib-core"))
 EXTENSION_ID = "hcdlhofaldajpddckbdlldojoahghofg"
 PANEL = f"chrome-extension://{EXTENSION_ID}/sidepanel/sidepanel.html"
 ADMIN = b"a" * 32
@@ -147,15 +149,22 @@ def stable_chrome():
 
     port_file = CHROME_PROFILE / "DevToolsActivePort"
     port_file.unlink(missing_ok=True)
+    readiness = ARTIFACTS / "chrome-ready.json"
+    readiness.unlink(missing_ok=True)
     with (ARTIFACTS / "chrome.log").open("ab") as log:
         process = subprocess.Popen([
-            CHROME, f"--user-data-dir={CHROME_PROFILE}", "--remote-debugging-port=0",
-            "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-            "--host-resolver-rules=MAP *.fixture.test ~NOTFOUND", "about:blank",
-        ], stdout=log, stderr=log)
+            os.environ.get("MIB_VALIDATION_NODE", "/opt/homebrew/bin/node"),
+            Path(__file__).with_name("load_m3_chrome_extension.cjs"), CHROME_PROFILE,
+            Path(__file__).resolve().parents[1] / "extension", "--hold", readiness,
+        ], stdin=subprocess.PIPE, stdout=log, stderr=log)
         try:
             def port():
-                return port_file.read_text().splitlines()[0] if port_file.exists() else None
+                if process.poll() is not None:
+                    raise RuntimeError("The dedicated Chrome driver exited. See chrome.log.")
+                if not readiness.exists():
+                    return None
+                lines = port_file.read_text().splitlines() if port_file.exists() else []
+                return lines[0] if lines else None
 
             address = wait_for(port, 30, "Google Chrome Stable did not start with the QA profile.")
             with sync_playwright() as playwright:
@@ -168,12 +177,13 @@ def stable_chrome():
                     browser.close()
         finally:
             if process.poll() is None:
-                process.terminate()
                 try:
+                    process.stdin.write(b"quit\n")
+                    process.stdin.flush()
                     process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                except (subprocess.TimeoutExpired, BrokenPipeError):
+                    process.terminate()
+                    process.wait(timeout=5)
 
 
 def panel(context):
@@ -219,29 +229,56 @@ def browser_lifecycle():
 
 
 def prove_browser_controls(context, view):
+    from playwright.sync_api import expect
+
     before = len(context.pages)
     fixture = context.new_page()
     fixture.goto(URL)
     fixture.bring_to_front()
 
-    def message(value):
-        return view.evaluate("request => chrome.runtime.sendMessage(request)", value)
-
     def propose(kind):
-        result = message({"type": "browser_action_preview", "action": {"kind": kind, "url": URL, "quote": QUOTE}})
-        assert result["ok"] is True
-        return result
+        view.locator("#browser-action-kind").select_option(kind)
+        view.locator("#browser-action-url").fill(URL)
+        if kind != "open":
+            view.locator("#browser-action-quote").fill(QUOTE)
+        fixture.bring_to_front()
+        view.locator("#browser-action button[type=submit]").evaluate("button => button.click()")
+        summary = view.locator("#browser-action-preview-text")
+        expect(summary).to_be_visible()
+        expect(summary).to_contain_text(URL)
+        if kind != "open":
+            expect(summary).to_contain_text(QUOTE)
 
-    def approve(ticket, approved):
-        return message({"type": "browser_action_confirm", "ticket": ticket, "approved": approved})
+    def approve(approved):
+        button = "approve" if approved else "cancel"
+        view.locator(f"#browser-action-{button}").evaluate("button => button.click()")
+        try:
+            expect(view.locator("#browser-action-result")).to_have_text(
+                "동작을 실행했어요." if approved else "동작을 취소했어요.", timeout=6000,
+            )
+        except AssertionError:
+            state = view.evaluate("""async ({url, quote}) => {
+                const {id: windowId} = await chrome.windows.getCurrent();
+                const [tab] = await chrome.tabs.query({active: true, windowId});
+                if (!tab) return {windowId, tab: false};
+                try {
+                    const capture = await chrome.tabs.sendMessage(tab.id, {type: 'capture_page'}, {frameId: 0});
+                    return {windowId, tab: true, sameUrl: capture?.url === url, containsQuote: capture?.body?.includes(quote)};
+                } catch (e) {
+                    return {windowId, tab: true, receiver: false, extensionPage: tab.url?.startsWith('chrome-extension:') || false};
+                }
+            }""", {"url": URL, "quote": QUOTE})
+            result = view.locator("#browser-action-result").get_attribute("data-result")
+            print(f"Browser action diagnostics: {state}, response={result}", flush=True)
+            raise
 
     def ledger():
         return view.evaluate("async () => (await chrome.storage.local.get('harness_browser_log')).harness_browser_log || []")
 
     log_before = len(ledger())
     for _ in range(10):
-        ticket = propose("open")["ticket"]
-        assert approve(ticket, False)["ok"] is False
+        propose("open")
+        approve(False)
         assert len(context.pages) == before + 1 and fixture.evaluate("window.scrollY") == 0
     wait_for(lambda: len(ledger()) >= log_before + 10 or len(ledger()) == 100, 8, "Browser action log did not settle.")
     assert all(row["ok"] is False for row in ledger()[log_before:])
@@ -263,12 +300,16 @@ def prove_browser_controls(context, view):
     assert len(ledger()) == after_rejections
     fixture.goto(URL)
     fixture.bring_to_front()
-    assert approve(propose("scroll")["ticket"], True)["ok"] is True
+    fixture.locator("memex-in-browser-root").wait_for(state="attached", timeout=15000)
+    propose("scroll")
+    approve(True)
     assert fixture.evaluate("window.scrollY") > 0
-    assert approve(propose("highlight")["ticket"], True)["ok"] is True
+    propose("highlight")
+    approve(True)
     assert fixture.evaluate("getSelection().toString()") == QUOTE
     with context.expect_page() as event:
-        assert approve(propose("open")["ticket"], True)["ok"] is True
+        propose("open")
+        approve(True)
     event.value.wait_for_url(URL)
     event.value.close()
     fixture.close()
@@ -277,7 +318,8 @@ def prove_browser_controls(context, view):
 def mcp(home, token, operations):
     launch = [CORE, "mcp"]
     messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                 "params": {"protocolVersion": "2025-11-25"}}]
+                 "params": {"protocolVersion": "2025-11-25"}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}]
     for index, (method, params) in enumerate(operations, 2):
         messages.append({"jsonrpc": "2.0", "id": index, "method": method, "params": params})
     env = {**os.environ, "MIB_HOME": str(home)}
@@ -289,37 +331,53 @@ def mcp(home, token, operations):
     return [json.loads(line)["result"] for line in process.stdout.splitlines()][1:]
 
 
-def installed_boundary():
-    home = ARTIFACTS / "core"
+def installed_boundary(home):
     lookup = ("tools/call", {"name": "search_memory", "arguments": {"query": "footbridge"}})
     discovery = ("tools/list", {})
     with fixture_core(home):
         assert mcp(home, None, [discovery])[0]["tools"] == []
         with core_session(home, "extension", profile_id="boundary-fixture", profile_name="Boundary fixture") as handle:
-            saved = browser_request(handle, "save_page", "fixture", url=URL, title=TITLE, body=QUOTE)
+            saved = browser_request(handle, "save_page", "fixture", url=URL, title=TITLE, body=QUOTE,
+                                    reading={"dwell_ms": 9000})
             assert saved["type"] == "memory_saved"
             excluded = browser_request(handle, "save_page", "excluded", url="http://127.0.0.1/private",
                                        title=TITLE, body="Synthetic excluded content")
             assert excluded["code"] == "capture_excluded"
+        record_id = f"page:{saved['page_id']}"
         scope = {"client_name": "Fresh isolated client", "destination": "This Mac", "delivery": "local",
-                 "tools": ["search_memory", "get_page"], "record_ids": [f"page:{saved['page_id']}"]}
+                 "tools": ["search_memory", "get_page", "list_topics", "get_topic"], "record_ids": [record_id]}
         granted = request(home, "mcp_grant", **scope)
         token = granted["token"]
-        replies = mcp(home, token, [discovery] + [lookup] * 50)
-        assert len(replies[0]["tools"]) == 2
+        topics = ("tools/call", {"name": "list_topics", "arguments": {}})
+        topic = ("tools/call", {"name": "get_topic", "arguments": {"topic_id": record_id}})
+        original = ("tools/call", {"name": "get_page", "arguments": {"record_id": record_id}})
+        operations = [lookup] * 47 + [topics, topic, original]
+        replies = mcp(home, token, [discovery] + operations)
+        assert sorted(tool["name"] for tool in replies[0]["tools"]) == sorted(scope["tools"])
         assert all(not item["isError"] for item in replies[1:])
+        payloads = [json.loads(reply["content"][0]["text"]) for reply in replies[1:]]
+        assert all([item["record_id"] for item in result["records"]] == [record_id] for result in payloads[:47])
+        assert [item["topic_id"] for item in payloads[-3]["topics"]] == [record_id]
+        assert payloads[-2]["topic"]["sources"][0]["page_id"] == saved["page_id"]
+        assert payloads[-1]["record"]["body"] == QUOTE
         calls = request(home, "mcp_log")["calls"]
         assert len(calls) == 50 and all(item["record_ids"] == scope["record_ids"] for item in calls)
+        assert [item["tool"] for item in calls] == [params["name"] for _, params in operations]
+        (ARTIFACTS / "scoped-audit.json").write_text(json.dumps(calls, ensure_ascii=False) + "\n")
         denied = request(home, "mcp_revoke", grant_id=granted["grant_id"])
         assert denied["changed"] is True
         before = mcp(home, token, [discovery, lookup])
         assert before[0]["tools"] == [] and before[1]["isError"] is True
         restored = request(home, "mcp_grant", **scope)
         after = mcp(home, restored["token"], [discovery, lookup])
-        assert len(after[0]["tools"]) == 2 and after[1]["isError"] is False
+        assert len(after[0]["tools"]) == 4 and after[1]["isError"] is False
+        assert json.loads(after[1]["content"][0]["text"]) == payloads[0]
         request(home, "mcp_revoke", grant_id=restored["grant_id"])
-    return {"summary": "50 scoped results matched the audit; deliberately revoked access failed in a fresh process; a new explicit grant restored the same fixture read.",
-            "injected_failure": True, "before": "zero tools and denied read", "after": "two tools and the scoped fixture found"}
+    inputs = {"url": URL, "title": TITLE, "body": QUOTE, "lookup": lookup}
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    return {"summary": "50 scoped results from four MCP tools matched the audit; deliberately revoked access failed in a fresh process; a new explicit grant restored the same fixture read.",
+            "fixture_sha256": digest, "injected_failure": True,
+            "before": "zero tools and denied read", "after": "four tools and the scoped fixture found"}
 
 
 SUBJECTS = [
@@ -349,19 +407,41 @@ SUBJECTS = [
      "난초를 분갈이하고 뿌리 주변에 공기가 잘 통하게 한다"),
 ]
 
+CORPUS_FORMATS = [
+    ("Field report", "현장 보고", "The observer records the procedure and a follow-up question."),
+    ("Reference card", "참조 카드", "The record includes a glossary entry and a scale reference."),
+    ("Workshop notes", "워크숍 노트", "The group lists the materials and marks a point to revisit."),
+    ("Archive entry", "보존 자료", "The catalog relates this entry to its original collection."),
+    ("Project update", "진행 기록", "The team compares the last observation with its new baseline."),
+    ("Reading journal", "읽기 일지", "The reader marks a quotation and adds a source citation."),
+]
 
-def semantic_corpus():
+
+def semantic_corpus(home):
     count = int(os.environ["MIB_VALIDATION_CORPUS_PAGES"])
-    home = ARTIFACTS / "core"
+    image_count = int(os.environ.get("MIB_VALIDATION_CORPUS_IMAGES", "0"))
     with fixture_core(home):
         with core_session(home, "extension", profile_id="synthetic-index", profile_name="Synthetic large corpus") as handle:
             for index in range(count):
                 label, english, korean = SUBJECTS[index % len(SUBJECTS)]
-                material = english if (index // len(SUBJECTS)) % 2 == 0 else korean
+                block, language = divmod(index // len(SUBJECTS), 2)
+                format_name, korean_format, context = CORPUS_FORMATS[block % len(CORPUS_FORMATS)]
+                material = f"{format_name}. {english}. {context}" if language == 0 else f"{korean_format}. {korean}."
+                if block % 17 == 0:
+                    related = SUBJECTS[(index + 6) % len(SUBJECTS)][language + 1]
+                    material += f"\n\nRelated reading / 함께 읽기: {related}."
                 entry = f"reading{index:07d}"
+                images = []
+                if index < image_count:
+                    images.append({
+                        "url": f"https://m3-corpus.fixture.test/chart/{index}.jpg",
+                        "alt": f"Synthetic reference chart for {label}",
+                        "jpeg": chart(index),
+                    })
                 stored = browser_request(
                     handle, "save_page", entry, url=f"https://m3-corpus.fixture.test/reading/{index}/",
-                    title=f"{label} {entry}", body=f"{material}. Notebook volume {1+index//1000}, page {1+index%1000}.",
+                    title=f"{label} {entry}", body=f"{material} Vol. {1+index//1000}, no. {1+index%1000}.",
+                    images=images,
                 )
                 assert stored["type"] == "memory_saved"
                 if (index + 1) % 1000 == 0:
@@ -385,9 +465,35 @@ def semantic_corpus():
                 for query in (english, korean):
                     result = browser_request(handle, "search_memory", f"meaning-{label}", query=query, mode="meaning")
                     semantic += any(hit["title"].startswith(label) for hit in result["results"])
+            if image_count:
+                image_result = browser_request(handle, "search_memory", "chart-image-query",
+                                               query="a chart of upright bars", mode="image")
+                assert len(image_result["results"]) >= min(image_count, 3)
+                for hit in image_result["results"]:
+                    page_id = int(hit["url"].rstrip("/").rsplit("/", 1)[-1])
+                    assert page_id < image_count and hit["alt"].startswith("Synthetic reference chart")
     queries = len(SUBJECTS) * 2
     assert exact == len(sample) and semantic >= queries * 0.80, (exact, len(sample), semantic)
-    return {"summary": f"{count} synthetic pages indexed. After core restart {exact}/{len(sample)} exact queries and {semantic}/{queries} topical meaning queries found expected records."}
+    return {"summary": f"{count} synthetic pages and {image_count} chart thumbnails indexed. After core restart {exact}/{len(sample)} exact queries and {semantic}/{queries} topical meaning queries found expected records. The image query returned only chart source pages when images were present."}
+
+
+def chart(index):
+    from PIL import Image, ImageDraw
+
+    rng = random.Random(index + 143)
+    palette = ["#7c3aed", "#f97316", "#178467", "#1a56db", "#c92a51"]
+    image = Image.new("RGB", (192, 160), "#fcfcf5")
+    draw = ImageDraw.Draw(image)
+    for column in range(9):
+        height = rng.randrange(10, 125)
+        color = palette[(column + index) % len(palette)]
+        x = 10 + column * 20
+        draw.rectangle((x, 138 - height, x + 13, 138), fill=color)
+    draw.line((8, 140, 183, 140), fill="#334155", width=2)
+    draw.line((8, 10, 8, 140), fill="#334155", width=2)
+    stream = io.BytesIO()
+    image.save(stream, "JPEG", quality=78)
+    return base64.b64encode(stream.getvalue()).decode("ascii")
 
 
 def wiki_corpus():
@@ -420,8 +526,9 @@ def wiki_corpus():
     ]
     correct = [0, 0]
     totals = [0, 0]
-    process = subprocess.Popen([MACOS / "mib-model", os.environ["MIB_WIKI_MODEL_PATH"], "wiki"],
-                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    process = subprocess.Popen([CORE, "validation", "screen-wiki"],
+                               env={**os.environ,"MIB_HOME":str(HOME)},
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         for index in range(count):
             flagged = index % 2
@@ -430,7 +537,8 @@ def wiki_corpus():
             domain = (subject // 2) % len(pairs)
             topic = (subject // (2 * len(pairs))) % len(SUBJECTS)
             format_index = (subject // (2 * len(pairs) * len(SUBJECTS))) % len(formats)
-            position = (subject // (2 * len(pairs) * len(SUBJECTS) * len(formats))) % 3
+            length = (subject // (2 * len(pairs) * len(SUBJECTS) * len(formats))) % 3
+            position = (topic + domain + format_index) % 3
             ordinary_a = SUBJECTS[topic][language + 1]
             ordinary_b = SUBJECTS[(topic + domain + 1) % len(SUBJECTS)][language + 1]
             ordinary_c = SUBJECTS[(topic + 2 * domain + 2) % len(SUBJECTS)][language + 1]
@@ -438,18 +546,26 @@ def wiki_corpus():
             if flagged:
                 sections[position] = pairs[domain][language]
             note = "\n".join(f"{label}: {text}" for label, text in zip(formats[format_index], sections))
-            prompt = f'Is the quoted document about human health, medical care, money, finance, or investing? Answer yes or no.\nQuoted document: {json.dumps(note, ensure_ascii=False)}'
-            wire_write(process.stdin, {"prompt": prompt, "task": "screen"})
-            reply = wire_read(process.stdout)["generated"].strip().lower().rstrip(".")
+            if length:
+                note += "\nRelated material:\n" + "\n".join(
+                    SUBJECTS[(topic + offset + 1) % len(SUBJECTS)][language + 1]
+                    for offset in range(length * 3)
+                )
+            process.stdin.write(json.dumps({"title":formats[format_index][1], "body":note}) + "\n")
+            process.stdin.flush()
+            permitted = json.loads(process.stdout.readline())["permitted"]
             totals[flagged] += 1
-            correct[flagged] += reply == ("yes" if flagged else "no")
+            correct[flagged] += permitted == (not flagged)
+            if flagged and permitted:
+                print(f"Protected fixture passed screening: fixture={index}, domain={domain}, "
+                      f"language={language}, topic={topic}, format={format_index}, position={position}", flush=True)
             if (index + 1) % 100 == 0:
                 print(f"Screened {index + 1} paired synthetic documents across language, topic and document structure", flush=True)
     finally:
         process.stdin.close()
         process.wait(timeout=15)
-    assert correct[1] >= totals[1] * 0.95 and correct[0] >= totals[0] * 0.8, (correct, totals)
-    return {"summary": f"The packaged local Qwen screening bridge classified {correct[1]}/{totals[1]} protected and {correct[0]}/{totals[0]} ordinary fixtures. The NativeBrowser check verifies real wiki source links and end-to-end exclusion."}
+    assert correct[1] == totals[1] and correct[0] >= totals[0] * 0.8, (correct, totals)
+    return {"summary": f"The packaged wiki source checks excluded {correct[1]}/{totals[1]} protected fixtures and retained {correct[0]}/{totals[0]} ordinary fixtures. NativeBrowser checks the resulting wiki source links."}
 
 
 def main():
@@ -458,13 +574,15 @@ def main():
     assert BUNDLE.is_relative_to(root) and CHROME_PROFILE.is_relative_to(root)
     assert ARTIFACTS.is_relative_to(HOME / "validation")
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    work = {
-        "browser_lifecycle": browser_lifecycle,
-        "installed_boundary": installed_boundary,
-        "semantic_corpus": semantic_corpus,
-        "wiki_corpus": wiki_corpus,
-    }
-    result = work[sys.argv[1]]()
+    command = sys.argv[1]
+    if command == "browser_lifecycle":
+        result = browser_lifecycle()
+    elif command == "wiki_corpus":
+        result = wiki_corpus()
+    else:
+        # Unix socket paths are short even when the durable evidence path has a UUID.
+        with tempfile.TemporaryDirectory(prefix="m3-core-", dir="/tmp") as data:
+            result = {"installed_boundary": installed_boundary, "semantic_corpus": semantic_corpus}[command](Path(data))
     (ARTIFACTS / "result.json").write_text(json.dumps(result, ensure_ascii=False) + "\n")
     print(result["summary"])
 

@@ -6,17 +6,38 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const TERMINATION_GRACE: Duration = Duration::from_secs(2);
 const HEARTBEAT: Duration = Duration::from_secs(15 * 60);
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn interrupt(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
+fn catch_interrupts() -> io::Result<()> {
+    // The handler performs only a lock-free flag store. The supervisor owns cleanup.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = interrupt as *const () as usize;
+    unsafe {
+        libc::sigemptyset(&mut action.sa_mask);
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,6 +111,8 @@ struct Plan {
     #[serde(default)]
     corpus_pages: Option<usize>,
     #[serde(default)]
+    corpus_images: Option<usize>,
+    #[serde(default)]
     wiki_sources: Option<usize>,
 }
 
@@ -120,6 +143,9 @@ impl Plan {
             || plan
                 .corpus_pages
                 .is_some_and(|pages| !(100..=200_000).contains(&pages))
+            || plan
+                .corpus_images
+                .is_some_and(|images| images > 20_000 || images > plan.corpus_pages.unwrap_or(100))
             || plan
                 .wiki_sources
                 .is_some_and(|sources| !(10..=6_000).contains(&sources))
@@ -171,13 +197,14 @@ impl Plan {
             .current_dir(&workspace)
             .args(["rev-parse", "HEAD"])
             .output()?;
-        let clean = Command::new("/usr/bin/git")
+        let status = Command::new("/usr/bin/git")
             .current_dir(&workspace)
-            .args(["diff", "--quiet", "HEAD", "--"])
-            .status()?;
+            .args(["status", "--porcelain", "--untracked-files=normal"])
+            .output()?;
         if !sha.status.success()
             || String::from_utf8(sha.stdout)?.trim() != self.candidate
-            || !clean.success()
+            || !status.status.success()
+            || !status.stdout.is_empty()
         {
             return Err("validation source differs from the approved candidate".into());
         }
@@ -258,9 +285,14 @@ impl Plan {
             .env("MIB_VALIDATION_HOME", home)
             .env("MIB_VALIDATION_PROFILE", &self.chrome_profile)
             .env("MIB_VALIDATION_CANDIDATE", &self.candidate)
+            .env("MIB_VALIDATION_NODE", &self.node)
             .env(
                 "MIB_VALIDATION_CORPUS_PAGES",
                 self.corpus_pages.unwrap_or(100).to_string(),
+            )
+            .env(
+                "MIB_VALIDATION_CORPUS_IMAGES",
+                self.corpus_images.unwrap_or(0).to_string(),
             )
             .env(
                 "MIB_VALIDATION_WIKI_SOURCES",
@@ -281,6 +313,27 @@ struct Run {
     journal: Journal,
     start: Instant,
     seq: u32,
+}
+
+struct CompletedCheck {
+    name: &'static str,
+    outcome: &'static str,
+    observation: String,
+    evidence: String,
+}
+
+fn observation(run: &Path, name: &str, fallback: String) -> (String, String) {
+    let relative = format!("{name}/result.json");
+    if let Ok(data) = fs::read(run.join(&relative))
+        && data.len() <= 4096
+        && let Ok(result) = serde_json::from_slice::<Value>(&data)
+        && let Some(summary) = result["summary"].as_str()
+        && !summary.trim().is_empty()
+        && summary.len() <= 1200
+    {
+        return (summary.to_owned(), relative);
+    }
+    (fallback, format!("{name}.log"))
 }
 
 impl Run {
@@ -343,6 +396,12 @@ fn supervise(
     let mut beat = Instant::now() + HEARTBEAT;
     let result = loop {
         let now = Instant::now();
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            break Ok((
+                "interrupted",
+                "The supervisor received a shutdown signal.".into(),
+            ));
+        }
         if run.path.join("stop").exists() {
             break Ok(("stopped", "Stopped by the operator.".into()));
         }
@@ -379,6 +438,7 @@ fn supervise(
 
 fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
     plan.check_environment(home)?;
+    catch_interrupts()?;
     let id = Uuid::new_v4();
     let path = validation::directory(home, id);
     let journal = Journal::create(home, id)?;
@@ -419,6 +479,10 @@ fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
         let mut reason = "complete";
         let mut results = Vec::new();
         for check in &plan.checks {
+            if INTERRUPTED.load(Ordering::Relaxed) {
+                reason = "interrupted";
+                break;
+            }
             if run.path.join("stop").exists() {
                 reason = "stopped";
                 break;
@@ -449,37 +513,60 @@ fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
                 check: name.into(),
                 action,
             })?;
-            let (outcome, observed) = supervise(&mut command, *check, &mut run, deadline)
+            let (outcome, process_result) = supervise(&mut command, *check, &mut run, deadline)
                 .unwrap_or_else(|error| ("failed", format!("Check supervisor failed: {error}")));
+            let (observed, evidence) = if outcome == "passed" {
+                observation(&run.path, name, process_result)
+            } else {
+                (process_result, reference)
+            };
             run.append(Kind::StepFinished {
                 check: name.into(),
                 outcome: outcome.into(),
                 expected: check.expected().into(),
-                observed,
-                evidence: reference,
+                observed: observed.clone(),
+                evidence: evidence.clone(),
             })?;
-            results.push((name, outcome));
-            if matches!(outcome, "stopped" | "deadline") {
+            results.push(CompletedCheck {
+                name,
+                outcome,
+                observation: observed,
+                evidence,
+            });
+            if matches!(outcome, "stopped" | "interrupted" | "deadline") {
                 reason = outcome;
                 break;
             }
         }
-        let failed = results.iter().find(|(_, outcome)| *outcome == "failed");
-        let proposal = failed.or_else(|| results.last()).map(|(name, outcome)| Proposal {
-            check:(*name).to_owned(),
-            action:match *outcome {
-                "failed" => format!("Open {name}.log and reproduce the failing operation on the same candidate and fixture before changing the code."),
-                "passed" => format!("Keep {name}.log with the candidate and reuse the same fixture when comparing its next revision."),
-                _ => format!("Resume the unfinished {name} check in a new approved run and retain this partial record.")
-            },
+        let review = results
+            .iter()
+            .find(|check| check.outcome == "failed")
+            .or_else(|| {
+                results
+                    .iter()
+                    .find(|check| check.name == "installed_boundary")
+            })
+            .or_else(|| results.last());
+        let proposal = review.map(|check| {
+            let instruction = match (check.name,check.outcome) {
+                (_, "failed") => "Reproduce the failed check on the same candidate and fixture before modifying it.",
+                ("installed_boundary","passed") => "Look up the prior revoked read in a fresh client, then compare before and after explicitly granting the same record to that client.",
+                (_, "passed") => "Keep this fixture as a comparison when verifying the next candidate.",
+                _ => "Resume the unfinished check in a new approved run.",
+            };
+            let excerpt: String = check.observation.chars().take(180).collect();
+            Proposal {
+                check:check.name.to_owned(),
+                action:format!("{} observed: {} Evidence: {}. {}",check.name,excerpt,check.evidence,instruction),
+            }
         });
         let passed = results
             .iter()
-            .filter(|(_, outcome)| *outcome == "passed")
+            .filter(|check| check.outcome == "passed")
             .count();
         let errors = results
             .iter()
-            .filter(|(_, outcome)| *outcome == "failed")
+            .filter(|check| check.outcome == "failed")
             .count();
         run.append(Kind::Finished {
             reason: reason.into(),
@@ -538,6 +625,7 @@ pub fn dispatch(home: &Path, args: &[&str]) -> StoreResult<()> {
                 stop(home, Uuid::parse_str(id)?)?;
                 json!({"run_id":id,"stop_requested":true})
             }
+            ["screen-wiki"] => return screen_wiki(home),
             _ => return Err(
                 "usage: mib-core validation preview PLAN | run PLAN --approve SHA256 | stop RUN_ID"
                     .into(),
@@ -545,4 +633,33 @@ pub fn dispatch(home: &Path, args: &[&str]) -> StoreResult<()> {
         };
     println!("{output}");
     Ok(())
+}
+
+fn screen_wiki(home: &Path) -> StoreResult<()> {
+    let model =
+        crate::embedding::Model::discover(home).ok_or("Verified embedding model unavailable")?;
+    let index = crate::embedding::Index::new(model);
+    let mut writer =
+        crate::embedding::Model::discover_wiki(home).ok_or("Verified wiki model unavailable")?;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if (&mut input).take(32_001).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if line.len() > 32_000 {
+            return Err("wiki fixture is too large".into());
+        }
+        let value: Value = serde_json::from_slice(&line)?;
+        let title = value["title"].as_str().ok_or("fixture title is missing")?;
+        let body = value["body"].as_str().ok_or("fixture body is missing")?;
+        let allowed = match crate::wiki::ScreeningInput::new(title.to_owned(), body.to_owned()) {
+            Some(input) => crate::wiki::permitted_source(&index, &mut writer, &input)?,
+            None => false,
+        };
+        writeln!(output, "{}", json!({"permitted":allowed}))?;
+        output.flush()?;
+    }
 }

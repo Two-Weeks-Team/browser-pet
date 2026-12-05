@@ -8,6 +8,7 @@ use std::time::Duration;
 
 const LATEST: &str = "2025-11-25";
 const SUPPORTED: &[&str] = &[LATEST, "2025-06-18", "2025-03-26", "2024-11-05"];
+const STATELESS: &str = "2026-07-28";
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
 pub fn stdio(home: &Path) -> io::Result<()> {
@@ -80,8 +81,33 @@ fn handle(
     if !(id.is_string() || id.is_i64() || id.is_u64()) {
         return Some(rpc_error(&Value::Null, -32600, "Invalid request id"));
     }
-    let result = match method {
-        "initialize" if !*initialized => {
+    let meta = &request["params"]["_meta"];
+    let version = meta["io.modelcontextprotocol/protocolVersion"].as_str();
+    let modern = version.is_some() || method == "server/discover";
+    let server = json!({"name":"memex-in-browser","version":env!("CARGO_PKG_VERSION")});
+    let capabilities = json!({"tools":{},"prompts":{}});
+    if modern {
+        let Some(version) =
+            version.filter(|_| meta["io.modelcontextprotocol/clientCapabilities"].is_object())
+        else {
+            return Some(rpc_error(
+                id,
+                -32602,
+                "Per-request MCP version and capabilities are required",
+            ));
+        };
+        if version != STATELESS {
+            return Some(json!({"jsonrpc":"2.0","id":id,"error":{
+                "code":-32022,"message":"Unsupported protocol version",
+                "data":{"supported":[STATELESS,LATEST],"requested":version}
+            }}));
+        }
+    }
+    let mut result = match method {
+        "server/discover" => {
+            json!({"supportedVersions":[STATELESS,LATEST],"capabilities":capabilities})
+        }
+        "initialize" if !*initialized && !modern => {
             *initialized = true;
             let version = request["params"]["protocolVersion"]
                 .as_str()
@@ -89,12 +115,14 @@ fn handle(
                 .unwrap_or(LATEST);
             json!({
                 "protocolVersion":version,
-                "capabilities":{"tools":{},"prompts":{}},
-                "serverInfo":{"name":"memex-in-browser","version":env!("CARGO_PKG_VERSION")}
+                "capabilities":capabilities,
+                "serverInfo":server
             })
         }
         "ping" => json!({}),
-        _ if !*initialized => return Some(rpc_error(id, -32000, "Initialize the MCP connection")),
+        _ if !*initialized && !modern => {
+            return Some(rpc_error(id, -32600, "Initialize the MCP connection"));
+        }
         "tools/list" => {
             let tools = core(json!({"type":"mcp_list"}))
                 .and_then(|reply| reply["tools"].as_array().cloned())
@@ -127,6 +155,10 @@ fn handle(
         }
         _ => return Some(rpc_error(id, -32601, "Method not found")),
     };
+    if modern {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":server});
+    }
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
