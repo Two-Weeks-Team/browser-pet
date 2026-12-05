@@ -1,8 +1,26 @@
 # M3 acceptance
 
-The local acceptance candidate was `49da9601ba9b1bbb3adceabfd03a06feb0ba0461`, version 0.5.0. A signed Apple Silicon app and Google Chrome Stable 158 used a dedicated profile, native messaging registration and data directory. Test inputs were synthetic. See the [acceptance plan](superpowers/plans/2026-12-05-m3-autonomous-use.md) and [release and first-use plan](superpowers/plans/2026-12-05-m3-release-and-first-use.md).
+## Release candidate
 
-## Installed run
+The signed Apple Silicon candidate was `8d8bca1ce9494a6367f9a1655484c8dbfd6d8c59`. Its representative run passed all nine checks in a dedicated Chrome Stable profile, with 6m 10.360s of active work and 6m 10.502s elapsed. The installed Chrome checks covered saving, reconnecting, retrieving and reopening a page. A separate focused check confirmed source-tab binding, cancellation, URL normalization and exclusion of all five hidden-instruction fixtures.
+
+Both Codex and Claude Code used the signed app's isolated synthetic library. The Codex check withheld a cancelled result and delivered the exact approved response. Claude Code retrieved one approved synthetic record and was denied the same search after revocation. Temporary grants and client registrations were removed. The interruption check preserved the last committed journal event and displayed the interrupted state after restart. A separate stop check recorded that the isolated app and core had exited.
+
+### Full-corpus stress measurement
+
+The supervised run saved its report after 2h 59m 55.047s, with eight checks passed and the corpus check incomplete at the configured deadline. The same encrypted corpus then continued under the same signed core. At the 180-minute boundary, all 190,000 documents were indexed, 16,378 of 19,000 images were indexed, and 2,622 images remained with zero errors. The last successful status from the original core and the first successful status from the resumed core were 8.519s apart.
+
+All 190,000 documents and 19,000 images finished indexing with zero pending records and zero embedding errors. Indexing finished 2h 59m 7.006s after the corpus check started, or 3h 7m 55.422s after the supervised plan started. After restarting the signed core on the same database, 120 of 120 keyword queries and 24 of 24 meaning queries retrieved the expected sources. The image query returned five valid chart sources. These retrieval checks finished 3h 8m 16.091s after the plan started.
+
+### Recovery and fresh retrieval
+
+The signed app showed the supervisor's deadline report and the stored proposal. All 31 stored events matched the original journal before and after restarting the app and core. A fresh local Qwen client recovered the same run and proposed action. Six returned reads matched the exposure log, and revocation denied later requests. Replaying the proposed action with the same synthetic fixture verified that a new client was first denied and could then retrieve the scoped record after an explicit grant.
+
+## Historical candidate
+
+The earlier local acceptance candidate was `49da9601ba9b1bbb3adceabfd03a06feb0ba0461`, version 0.5.0. A signed Apple Silicon app and Google Chrome Stable 158 used a dedicated profile, native messaging registration and data directory. Test inputs were synthetic. See the [acceptance plan](superpowers/plans/2026-12-05-m3-autonomous-use.md) and [release and first-use plan](superpowers/plans/2026-12-05-m3-release-and-first-use.md).
+
+### Installed run
 
 | Check | Observed result |
 | --- | --- |
@@ -14,13 +32,13 @@ The local acceptance candidate was `49da9601ba9b1bbb3adceabfd03a06feb0ba0461`, v
 | Run control | The app showed start, progress and final states. Separate checks covered the app's stop button, deadline, interruption, cleanup and error reporting. |
 | Durable retrieval | All 29 stored events matched the journal before and after app and core restart. A new client outside the checkout started with a check name and retrieved the same run. A fresh local model used the retrieved evidence and returned the stored recovery action in its own response. Six returned reads matched the exposure log. Revocation blocked both tools used by the fresh client. |
 
-## External approval and recovery
+### External approval and recovery
 
 - On the final signed core, a wrong destination or payload hash was rejected, cancellation withheld the response, approval returned the exact previewed response, and a confirmed question was delivered once. The installed Codex connection demonstrated cancellation, approval and revocation. Claude Code withheld a cancelled result and returned the approved synthetic result on the earlier candidate `ad2d35e`. Revocation on the final signed core was verified separately with scoped local clients. Direct Claude Code use on the final candidate was unrun because its temporary plugin needed a person to confirm activation. The temporary grants and registrations were removed.
 - An earlier real run failed when the Rust test processes inherited model verification variables. The failure was retrieved from stored evidence and reproduced on its original candidate. Removing those variables for the test subprocesses changed the affected suite from two of six passing to six of six passing. A separate Chrome test race was fixed by waiting for the visible source notice before closing the source tab.
 - The final proposal was followed in a short rerun of a deliberately revoked synthetic scope. The same fixture hash produced the same rejection and recovery after an explicit grant. A separate deliberately failing process on the final candidate produced a stored failure result and reproduction proposal.
 
-## Review and limitations
+### Review and limitations
 
 Independent review reproduced the active-time calculation and found zero critical and zero important findings. Its minor findings included the templated corpus and proposal, the timing of the AI connection window, and the distinction between the Chrome Stable and Playwright Chromium checks.
 
