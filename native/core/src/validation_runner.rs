@@ -1,6 +1,7 @@
 use crate::StoreResult;
 use crate::validation::{self, Event, Journal, Kind, Proposal};
 use chrono::{SecondsFormat, Utc};
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -199,7 +200,7 @@ impl Plan {
             .output()?;
         let status = Command::new("/usr/bin/git")
             .current_dir(&workspace)
-            .args(["status", "--porcelain", "--untracked-files=normal"])
+            .args(["status", "--porcelain", "--untracked-files=all"])
             .output()?;
         if !sha.status.success()
             || String::from_utf8(sha.stdout)?.trim() != self.candidate
@@ -286,6 +287,7 @@ impl Plan {
             .env("MIB_VALIDATION_PROFILE", &self.chrome_profile)
             .env("MIB_VALIDATION_CANDIDATE", &self.candidate)
             .env("MIB_VALIDATION_NODE", &self.node)
+            .env("PYTHONPYCACHEPREFIX", run.join("python-cache"))
             .env(
                 "MIB_VALIDATION_CORPUS_PAGES",
                 self.corpus_pages.unwrap_or(100).to_string(),
@@ -301,6 +303,8 @@ impl Plan {
             .env_remove("MIB_MCP_TOKEN")
             .env_remove("MIB_E2E_NATIVE_SPEECH")
             .env_remove("MIB_HOME")
+            .env_remove("NODE_OPTIONS")
+            .env_remove("PYTHONPATH")
             .stdin(Stdio::null())
             .process_group(0);
         command
@@ -378,6 +382,71 @@ fn stop_group(child: &mut Child) -> io::Result<()> {
     Ok(())
 }
 
+fn candidate_processes(bundle: &Path) -> io::Result<Vec<libc::pid_t>> {
+    let macos = bundle.canonicalize()?.join("Contents/MacOS");
+    let alias = macos
+        .strip_prefix("/private/tmp")
+        .ok()
+        .map(|path| Path::new("/tmp").join(path));
+    let processes = Command::new("/bin/ps")
+        .args(["-axww", "-o", "pid=,uid=,command="])
+        .output()?;
+    if !processes.status.success() {
+        return Err(io::Error::other("could not read the QA process list"));
+    }
+    let user = unsafe { libc::geteuid() };
+    let mut matched = Vec::new();
+    for line in String::from_utf8_lossy(&processes.stdout).lines() {
+        let Some((pid, rest)) = line.trim_start().split_once(' ') else {
+            continue;
+        };
+        let Some((uid, command)) = rest.trim_start().split_once(' ') else {
+            continue;
+        };
+        if uid.parse::<libc::uid_t>() != Ok(user) {
+            continue;
+        }
+        let command = command.trim_start();
+        if std::iter::once(&macos).chain(alias.iter()).any(|path| {
+            command == format!("{}/MemexInBrowserApp", path.display())
+                || matches!(
+                    command.strip_prefix(&format!("{}/mib-core run", path.display())),
+                    Some("" | " --app-keys-stdin" | " --memory-key-stdin")
+                )
+        }) && let Ok(pid) = pid.parse::<libc::pid_t>()
+        {
+            matched.push(pid);
+        }
+    }
+    Ok(matched)
+}
+
+fn stop_candidate(bundle: &Path) -> io::Result<()> {
+    for signal in [libc::SIGTERM, libc::SIGKILL] {
+        for pid in candidate_processes(bundle)? {
+            if unsafe { libc::kill(pid, signal) } != 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(error);
+                }
+            }
+        }
+        let deadline = Instant::now() + Duration::from_millis(900);
+        while !candidate_processes(bundle)?.is_empty() {
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if candidate_processes(bundle)?.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other(
+        "the isolated app or its core did not exit",
+    ))
+}
+
 fn supervise(
     command: &mut Command,
     check: Check,
@@ -438,6 +507,15 @@ fn supervise(
 
 fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
     plan.check_environment(home)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(home.join("validation-run.lock"))?;
+    FileExt::try_lock_exclusive(&lock)
+        .map_err(|error| format!("could not reserve the isolated validation profile: {error}"))?;
     catch_interrupts()?;
     let id = Uuid::new_v4();
     let path = validation::directory(home, id);
@@ -501,11 +579,23 @@ fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
             let mut command = plan.command(*check, home, &run.path);
             command.stdout(log.try_clone()?).stderr(log);
             let action = format!(
-                "{:?} {}",
-                command.get_program(),
+                "{} {}",
+                Path::new(command.get_program())
+                    .file_name()
+                    .unwrap_or(command.get_program())
+                    .to_string_lossy(),
                 command
                     .get_args()
-                    .map(|arg| arg.to_string_lossy())
+                    .map(|arg| {
+                        let path = Path::new(arg);
+                        path.strip_prefix(&plan.workspace)
+                            .map(|relative| relative.to_string_lossy().into_owned())
+                            .or_else(|_| {
+                                path.strip_prefix(home)
+                                    .map(|relative| format!("<qa-data>/{}", relative.display()))
+                            })
+                            .unwrap_or_else(|_| arg.to_string_lossy().into_owned())
+                    })
                     .collect::<Vec<_>>()
                     .join(" ")
             );
@@ -515,6 +605,15 @@ fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
             })?;
             let (outcome, process_result) = supervise(&mut command, *check, &mut run, deadline)
                 .unwrap_or_else(|error| ("failed", format!("Check supervisor failed: {error}")));
+            let process_result = if *check == Check::BrowserLifecycle && outcome != "passed" {
+                // LaunchServices starts the app outside Chrome's supervised process group.
+                match stop_candidate(&plan.bundle) {
+                    Ok(()) => format!("{process_result} The isolated app and core exited."),
+                    Err(error) => format!("{process_result} App cleanup failed: {error}"),
+                }
+            } else {
+                process_result
+            };
             let (observed, evidence) = if outcome == "passed" {
                 observation(&run.path, name, process_result)
             } else {

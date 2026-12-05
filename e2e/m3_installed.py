@@ -129,12 +129,12 @@ def exact_processes(commands):
         parts = line.strip().split(None, 2)
         if len(parts) == 3:
             pid, uid, command = parts
-            if int(uid) == os.getuid() and any(command == name or command.startswith(name + " ") for name in names):
+            if int(uid) == os.getuid() and command in names:
                 yield int(pid)
 
 
 def stop_candidate():
-    selected = [APP, CORE]
+    selected = [APP, f"{CORE} run", f"{CORE} run --app-keys-stdin", f"{CORE} run --memory-key-stdin"]
     for pid in exact_processes(selected):
         try:
             os.kill(pid, signal.SIGTERM)
@@ -203,10 +203,11 @@ def browser_lifecycle():
     with stable_chrome() as context:
         original = context.new_page()
         original.goto(URL)
+        original.locator("memex-in-browser-root").wait_for(state="attached", timeout=15000)
         view = panel(context)
         original.bring_to_front()
         view.locator("#save-page").evaluate("button => button.click()")
-        expect(view.locator("#save-page-result")).to_have_text("이 페이지를 저장했어요.")
+        expect(view.locator("#save-page-result")).to_have_text("이 페이지를 저장했어요.", timeout=15000)
         wait_for(lambda: (value := core_status(HOME)) and value["embedding_pending"] == 0,
                  40, "The on-device index did not finish.")
     stop_candidate()

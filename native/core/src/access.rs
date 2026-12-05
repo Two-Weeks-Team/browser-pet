@@ -216,7 +216,7 @@ impl Approvals {
         };
         let outcome = if !allowed {
             "revoked"
-        } else if pending.until <= Instant::now() {
+        } else if pending.decision.is_none() {
             "expired"
         } else if pending.decision == Some(false) {
             "cancelled"

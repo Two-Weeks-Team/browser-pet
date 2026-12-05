@@ -110,7 +110,7 @@ fn project(events: &[Event]) -> StoreResult<Projection> {
         || !matches!(mode.as_str(), "regression" | "acceptance")
         || *limit_ms == 0
         || *limit_ms > MAX_RUN_MS
-        || (mode == "acceptance" && *limit_ms < MIN_ACCEPTANCE_MS)
+        || (mode == "acceptance" && (*limit_ms < MIN_ACCEPTANCE_MS || checks.len() != 9))
         || checks.is_empty()
         || checks.len() > 30
         || checks.iter().any(|check| !valid_text(check, 64))
@@ -269,12 +269,15 @@ fn read_journal(home: &Path, id: Uuid) -> StoreResult<Option<Vec<Event>>> {
         (&mut file)
             .take((MAX_EVENT_BYTES + 1) as u64)
             .read_until(b'\n', &mut buffer)?;
-        if buffer.len() > MAX_EVENT_BYTES || events.len() > MAX_EVENTS {
+        if buffer.len() > MAX_EVENT_BYTES {
             return Err("validation journal is too large".into());
         }
         // An active writer can be between the first byte and the final newline.
         if !buffer.ends_with(b"\n") {
             break;
+        }
+        if events.len() == MAX_EVENTS {
+            return Err("validation journal is too large".into());
         }
         let event: Event = serde_json::from_slice(&buffer)?;
         if event.run_id != run_id {
