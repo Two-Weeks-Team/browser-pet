@@ -105,7 +105,12 @@ fn handle(
     }
     let mut result = match method {
         "server/discover" => {
-            json!({"supportedVersions":[STATELESS,LATEST],"capabilities":capabilities})
+            json!({
+                "supportedVersions":[STATELESS,LATEST],
+                "capabilities":capabilities,
+                "ttlMs":0,
+                "cacheScope":"private"
+            })
         }
         "initialize" if !*initialized && !modern => {
             *initialized = true;

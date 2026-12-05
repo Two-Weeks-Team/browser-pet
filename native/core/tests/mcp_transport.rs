@@ -24,6 +24,8 @@ fn an_unconfigured_client_discovers_no_memory_tools() {
     );
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-11-25");
+    assert!(replies[0]["result"].get("ttlMs").is_none());
+    assert!(replies[0]["result"].get("cacheScope").is_none());
     assert_eq!(replies[1]["result"]["tools"], json!([]));
     assert_eq!(replies[2]["result"]["isError"], true);
 }
@@ -89,7 +91,11 @@ fn stateless_mcp_requests_discover_the_same_disabled_tools() {
         ],
     );
     assert_eq!(replies[0]["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(replies[0]["result"]["resultType"], "complete");
+    assert_eq!(replies[0]["result"]["ttlMs"], 0);
+    assert_eq!(replies[0]["result"]["cacheScope"], "private");
     assert_eq!(replies[1]["result"]["tools"], json!([]));
+    assert!(replies[1]["result"].get("ttlMs").is_none());
     assert_eq!(replies[1]["result"]["resultType"], "complete");
     assert_eq!(replies[2]["error"]["code"], -32602);
 }
