@@ -4,6 +4,7 @@
 import initReadingRules, { capture_allowed, normalize_url } from "./generated/reading_rules.js";
 import { panelKey } from "./lib/panel_pick.js";
 import { createProfileStore } from "./lib/profile.js";
+import { createBrowserActions } from "./lib/browser_actions.js";
 
 const HOST = "dev.memexinbrowser.relay";
 const PROTOCOL = 1;
@@ -26,6 +27,36 @@ function loadReadingRules() {
     throw error;
   });
   return readingRulesReady;
+}
+const browserActions = createBrowserActions({
+  panel: chrome.runtime.getURL("sidepanel/sidepanel.html"),
+  async allowed(url, quote) {
+    await loadReadingRules();
+    if (!capture_allowed(url, "", quote || "")) return false;
+    const { hidden_sites: hidden = [] } = await chrome.storage.local.get(["hidden_sites"]);
+    return !hidden.includes(new URL(url).origin);
+  },
+  async perform(action) {
+    if (action.kind === "open") {
+      await chrome.tabs.create({ url: action.url });
+      return true;
+    }
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab?.url || tab.incognito || normalize_url(tab.url) !== normalize_url(action.url)) return false;
+    return (await chrome.tabs.sendMessage(tab.id, {
+      type: "approved_page_action", kind: action.kind, url: tab.url, quote: action.quote,
+    }, { frameId: 0 }))?.ok === true;
+  },
+});
+let browserActionLog = Promise.resolve();
+
+function logBrowserAction(kind, result) {
+  browserActionLog = browserActionLog.then(async () => {
+    const { harness_browser_log: log = [] } = await chrome.storage.local.get(["harness_browser_log"]);
+    await chrome.storage.local.set({
+      harness_browser_log: [...log.slice(-99), { at: new Date().toISOString(), kind, ok: result.ok }],
+    });
+  }).catch(() => {});
 }
 const pending = new Map(); // req_id -> sendResponse
 const feedQueue = [];
@@ -276,6 +307,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
   const tabId = sender.tab && sender.tab.id;
   switch (msg.type) {
+    case "browser_action_preview":
+    case "browser_action_confirm": {
+      if (sender.url !== chrome.runtime.getURL("sidepanel/sidepanel.html")) return false;
+      const operation = msg.type === "browser_action_preview"
+        ? browserActions.prepare(msg.action, sender.url)
+        : browserActions.confirm(msg, sender.url);
+      operation.then(result => {
+        if (msg.type === "browser_action_confirm") logBrowserAction(result.kind || "unknown", result);
+        sendResponse(result);
+      }, () => sendResponse({ ok: false, reason: "unavailable" }));
+      return true;
+    }
     case "tab": {
       if (tabId == null) return false;
       const m = { type: "tab", tab_id: tabId, url: String(msg.url || ""), visible: !!msg.visible };

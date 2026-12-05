@@ -13,6 +13,7 @@ function fakeChrome({ failGet = false, failSet = false } = {}) {
   const chrome = {
     runtime: {
       getManifest: () => ({ version: "0.1.0" }),
+      getURL: path => `chrome-extension://fixture/${path}`,
       lastError: null,
       connectNative: () => {
         const port = {

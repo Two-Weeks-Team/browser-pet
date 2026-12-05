@@ -38,6 +38,9 @@ cp "$NATIVE_BUILD/release/mib-core" "$NATIVE_BUILD/release/mib-relay" "$MACOS/"
 cp "$MODEL_BIN/mib-model" "$MACOS/"
 cp -R "$MODEL_BIN/mlx-swift_Cmlx.bundle" "$RESOURCES/"
 cp "$ROOT/app/Info.plist" "$STAGE/Contents/"
+if REVISION="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null)"; then
+  printf '%s\n' "$REVISION" > "$RESOURCES/BuildRevision"
+fi
 
 sign() { codesign --force --options runtime --timestamp=none -s "$SIGN_IDENTITY" "$@"; }
 for executable in "$MACOS"/*; do

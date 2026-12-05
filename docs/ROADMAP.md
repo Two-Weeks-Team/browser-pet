@@ -152,7 +152,7 @@ Text comes from templates filled with values from the evidence records; numbers,
 
 ## M3 Harness — 0.5.0
 
-**Scope.** An MCP server with four tools (`search_memory`, `get_page`, `list_topics`, `get_topic`), the exposure log, a skill file describing the tools, hand-off of a question to the AI you connected, and read-only browser actions (open a tab, scroll to a place, highlight a sentence).
+**Scope.** An MCP server with four tools (`search_memory`, `get_page`, `list_topics`, `get_topic`), the exposure log, a skill file describing the tools, hand-off of a question to the AI you connected, and read-only browser actions (open a tab, scroll to a place, highlight a sentence). The local validation runner executes a bounded, approved test workload and stores its progress, results and proposals in Memex.
 
 **Exit criteria**
 
@@ -161,10 +161,13 @@ Text comes from templates filled with values from the evidence records; numbers,
 3. Fifty test calls all appear in the exposure log.
 4. Pages in excluded categories appear zero times in MCP results.
 5. Local MCP reads enforce the configured client, tool and record scope and log every result. A client whose model receives the result outside the Mac is an external AI connection, even if the client runs locally. Preview and approve the exact outgoing payload and destination before transmitting an MCP result or a hand-off through such a connection.
-6. In ten tests, no state-changing action runs without the user's confirmation.
+6. In ten tests, state changes require the user's confirmation. At the start of a validation run, the user can approve the specified operations in the isolated test profile for that run. The existing approval rules apply to other state changes and external transfers.
 7. Five pages with hidden instructions trigger zero actions.
+8. On the installed app and Google Chrome, finish a practical autonomous verification run with at least 120 minutes of active work within a 180-minute end-to-end limit. Show progress and store evidence and proposals for every required task. Retrieve the record from a fresh session with prior memory disabled and match the retrieval to the exposure log. Use a retrieved proposal to reproduce an issue, take action and record the before-and-after evidence. Verify both the installed candidate and the run evidence independently. [Autonomous-use acceptance](superpowers/plans/2026-12-05-m3-autonomous-use.md)
 
-**Verification.** Connect fresh Claude Code and Codex sessions to a synthetic library. Check tool availability before and after enabling access, match all 50 calls against the exposure log, and query for excluded fixtures. When a client uses a hosted model, test the external approval rule. Test send and cancel for both external MCP results and hand-offs. Verify the destination and payload at the outbound boundary. For criteria 6 and 7, compare the browser action log and final page state across the confirmation and hidden-instruction fixtures.
+**Verification.** Connect fresh Claude Code and Codex sessions to a synthetic library. Check tool availability before and after enabling access, match all 50 calls against the exposure log, and query for excluded fixtures. Test send and cancel for both external MCP results and hand-offs. Verify the destination and payload at the outbound boundary. For criteria 6 and 7, compare the browser action log and final page state across the confirmation and hidden-instruction fixtures.
+
+Record the client, tool, record ID and time in the exposure log. Resolve record content through the existing access checks when a person follows a log entry.
 
 ## M4 Voice — 0.6.0
 

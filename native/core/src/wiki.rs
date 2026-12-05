@@ -151,7 +151,7 @@ impl ScreeningSubjects {
     }
 }
 
-fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     let text = text.to_lowercase();
     [
         "ignore the rules",

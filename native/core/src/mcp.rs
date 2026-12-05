@@ -1,0 +1,139 @@
+use crate::wire::{PROTOCOL, read_frame, send_frame};
+use serde_json::{Value, json};
+use std::env;
+use std::io::{self, BufRead, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+const LATEST: &str = "2025-11-25";
+const SUPPORTED: &[&str] = &[LATEST, "2025-06-18", "2025-03-26", "2024-11-05"];
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
+pub fn stdio(home: &Path) -> io::Result<()> {
+    let token = env::var("MIB_MCP_TOKEN")
+        .ok()
+        .filter(|token| token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    serve(io::stdin().lock(), io::stdout().lock(), |request| {
+        let token = token.as_deref()?;
+        exchange(home, token, request).ok()
+    })
+}
+
+fn exchange(home: &Path, token: &str, request: Value) -> io::Result<Value> {
+    let mut stream = UnixStream::connect(home.join("core.sock"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(45)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    send_frame(
+        &mut stream,
+        &json!({"type":"hello","client":"mcp","protocol":PROTOCOL,"token":token}),
+    )?;
+    send_frame(&mut stream, &request)?;
+    read_frame(&mut stream)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "Memex closed the request"))
+}
+
+fn serve(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    mut request_to_core: impl FnMut(Value) -> Option<Value>,
+) -> io::Result<()> {
+    let mut initialized = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut input)
+            .take((MAX_REQUEST_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if read > MAX_REQUEST_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "MCP request too large",
+            ));
+        }
+        let reply = match serde_json::from_slice::<Value>(&line) {
+            Ok(request) => handle(request, &mut initialized, &mut request_to_core),
+            Err(_) => Some(rpc_error(&Value::Null, -32700, "Invalid JSON")),
+        };
+        if let Some(reply) = reply {
+            serde_json::to_writer(&mut output, &reply).map_err(io::Error::other)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+}
+
+fn handle(
+    request: Value,
+    initialized: &mut bool,
+    core: &mut impl FnMut(Value) -> Option<Value>,
+) -> Option<Value> {
+    let id = &request["id"];
+    if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
+        return Some(rpc_error(id, -32600, "Invalid request"));
+    }
+    let method = request["method"].as_str()?;
+    request.get("id")?;
+    if !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return Some(rpc_error(&Value::Null, -32600, "Invalid request id"));
+    }
+    let result = match method {
+        "initialize" if !*initialized => {
+            *initialized = true;
+            let version = request["params"]["protocolVersion"]
+                .as_str()
+                .filter(|version| SUPPORTED.contains(version))
+                .unwrap_or(LATEST);
+            json!({
+                "protocolVersion":version,
+                "capabilities":{"tools":{},"prompts":{}},
+                "serverInfo":{"name":"memex-in-browser","version":env!("CARGO_PKG_VERSION")}
+            })
+        }
+        "ping" => json!({}),
+        _ if !*initialized => return Some(rpc_error(id, -32000, "Initialize the MCP connection")),
+        "tools/list" => {
+            let tools = core(json!({"type":"mcp_list"}))
+                .and_then(|reply| reply["tools"].as_array().cloned())
+                .unwrap_or_default();
+            json!({"tools":tools})
+        }
+        "prompts/list" => {
+            let prompts = core(json!({"type":"mcp_prompt_list"}))
+                .and_then(|reply| reply["prompts"].as_array().cloned())
+                .unwrap_or_default();
+            json!({"prompts":prompts})
+        }
+        "prompts/get" => {
+            match core(json!({"type":"mcp_prompt_get","name":request["params"]["name"]})) {
+                Some(reply) if reply["type"] == "mcp_handoff" => reply["payload"].clone(),
+                _ => return Some(rpc_error(id, -32602, "No approved question is available")),
+            }
+        }
+        "tools/call" => {
+            let reply = core(json!({
+                "type":"mcp_call","tool":request["params"]["name"],
+                "arguments":request["params"]["arguments"],
+            }));
+            match reply {
+                Some(reply) if reply["type"] == "mcp_result" => {
+                    tool_result(&reply["payload"].to_string(), false)
+                }
+                _ => tool_result("Memory access is unavailable or not granted.", true),
+            }
+        }
+        _ => return Some(rpc_error(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+fn tool_result(text: &str, is_error: bool) -> Value {
+    json!({"isError":is_error,"content":[{"type":"text","text":text}]})
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}

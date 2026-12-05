@@ -1,0 +1,548 @@
+use crate::StoreResult;
+use crate::validation::{self, Event, Journal, Kind, Proposal};
+use chrono::{SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+const TERMINATION_GRACE: Duration = Duration::from_secs(2);
+const HEARTBEAT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Check {
+    RustTests,
+    RustLint,
+    SwiftTests,
+    ExtensionTests,
+    NativeBrowser,
+    BrowserLifecycle,
+    InstalledBoundary,
+    SemanticCorpus,
+    WikiCorpus,
+}
+
+impl Check {
+    fn name(self) -> &'static str {
+        match self {
+            Self::RustTests => "rust_tests",
+            Self::RustLint => "rust_lint",
+            Self::SwiftTests => "swift_tests",
+            Self::ExtensionTests => "extension_tests",
+            Self::NativeBrowser => "native_browser",
+            Self::BrowserLifecycle => "browser_lifecycle",
+            Self::InstalledBoundary => "installed_boundary",
+            Self::SemanticCorpus => "semantic_corpus",
+            Self::WikiCorpus => "wiki_corpus",
+        }
+    }
+
+    fn expected(self) -> &'static str {
+        match self {
+            Self::RustTests => "The locked Rust workspace tests pass.",
+            Self::RustLint => "The locked Rust workspace passes Clippy.",
+            Self::SwiftTests => "The macOS app test suite passes.",
+            Self::ExtensionTests => "The extension unit tests pass.",
+            Self::NativeBrowser => {
+                "The packaged relay, memory, wiki and feed browser regressions pass."
+            }
+            Self::BrowserLifecycle => {
+                "Chrome connects to the installed candidate, saves, restores and opens the fixture."
+            }
+            Self::InstalledBoundary => {
+                "MCP scope, preview, audit, revocation and browser action checks pass."
+            }
+            Self::SemanticCorpus => {
+                "New bilingual fixtures index and remain searchable through an installed core restart."
+            }
+            Self::WikiCorpus => {
+                "Wiki screening excludes sensitive generated fixtures and preserves source links."
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    objective: String,
+    candidate: String,
+    version: String,
+    mode: String,
+    limit_seconds: u64,
+    checks: Vec<Check>,
+    workspace: PathBuf,
+    bundle: PathBuf,
+    chrome_profile: PathBuf,
+    cargo: PathBuf,
+    node: PathBuf,
+    python: PathBuf,
+    #[serde(default)]
+    corpus_pages: Option<usize>,
+    #[serde(default)]
+    wiki_sources: Option<usize>,
+}
+
+impl Plan {
+    fn read(path: &Path) -> StoreResult<(Self, String)> {
+        let bytes = fs::read(path)?;
+        if bytes.len() > 24 * 1024 {
+            return Err("validation plan is too large".into());
+        }
+        let plan: Self = serde_json::from_slice(&bytes)?;
+        if plan.objective.trim().is_empty()
+            || plan.objective.len() > 300
+            || plan.candidate.len() != 40
+            || !plan.candidate.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || plan.version.trim().is_empty()
+            || plan.version.len() > 40
+            || plan.checks.is_empty()
+            || plan.checks.len() > 9
+            || plan
+                .checks
+                .iter()
+                .enumerate()
+                .any(|(index, check)| plan.checks[..index].contains(check))
+            || plan.limit_seconds < 10
+            || plan.limit_seconds > validation::MAX_RUN_MS / 1000
+            || !matches!(plan.mode.as_str(), "regression" | "acceptance")
+            || (plan.mode == "acceptance" && (plan.limit_seconds < 7200 || plan.checks.len() != 9))
+            || plan
+                .corpus_pages
+                .is_some_and(|pages| !(100..=200_000).contains(&pages))
+            || plan
+                .wiki_sources
+                .is_some_and(|sources| !(10..=6_000).contains(&sources))
+            || [
+                &plan.workspace,
+                &plan.bundle,
+                &plan.chrome_profile,
+                &plan.cargo,
+                &plan.node,
+                &plan.python,
+            ]
+            .iter()
+            .any(|path| !path.is_absolute())
+        {
+            return Err("invalid validation plan".into());
+        }
+        Ok((plan, format!("{:x}", Sha256::digest(bytes))))
+    }
+
+    fn check_environment(&self, home: &Path) -> StoreResult<()> {
+        let home = fs::canonicalize(home)?;
+        let workspace = fs::canonicalize(&self.workspace)?;
+        let bundle = fs::canonicalize(&self.bundle)?;
+        let profile = fs::canonicalize(&self.chrome_profile)?;
+        let root = home
+            .parent()
+            .ok_or("validation home needs an isolated parent")?;
+        if !root.join(".memex-validation").is_file()
+            || !bundle.starts_with(root)
+            || !profile.starts_with(root)
+            || profile.starts_with(&home)
+            || !profile
+                .join("NativeMessagingHosts/dev.memexinbrowser.relay.json")
+                .is_file()
+        {
+            return Err(
+                "validation requires an isolated app, data and registered Chrome profile".into(),
+            );
+        }
+        let app = bundle.join("Contents/MacOS/mib-core");
+        if env::current_exe()?.canonicalize()? != app.canonicalize()?
+            || self.version != env!("CARGO_PKG_VERSION")
+            || fs::read_to_string(bundle.join("Contents/Resources/BuildRevision"))?.trim()
+                != self.candidate
+        {
+            return Err("validation must run from the exact installed candidate".into());
+        }
+        let sha = Command::new("/usr/bin/git")
+            .current_dir(&workspace)
+            .args(["rev-parse", "HEAD"])
+            .output()?;
+        let clean = Command::new("/usr/bin/git")
+            .current_dir(&workspace)
+            .args(["diff", "--quiet", "HEAD", "--"])
+            .status()?;
+        if !sha.status.success()
+            || String::from_utf8(sha.stdout)?.trim() != self.candidate
+            || !clean.success()
+        {
+            return Err("validation source differs from the approved candidate".into());
+        }
+        Ok(())
+    }
+
+    fn command(&self, check: Check, home: &Path, run: &Path) -> Command {
+        let mut command = match check {
+            Check::RustTests | Check::RustLint => {
+                let mut command = Command::new(&self.cargo);
+                match check {
+                    Check::RustTests => {
+                        command.args(["test", "--workspace"]);
+                    }
+                    Check::RustLint => {
+                        command.args(["clippy", "--workspace", "--all-targets", "--all-features"]);
+                    }
+                    _ => unreachable!(),
+                }
+                command
+                    .args([
+                        "--locked",
+                        "--offline",
+                        "--manifest-path",
+                        "native/Cargo.toml",
+                    ])
+                    .env("CARGO_TARGET_DIR", home.join("validation-build/rust"));
+                if check == Check::RustLint {
+                    command.args(["--", "-D", "warnings"]);
+                }
+                command
+            }
+            Check::SwiftTests => {
+                let mut command = Command::new("/usr/bin/swift");
+                command
+                    .args(["test", "--package-path", "app", "--scratch-path"])
+                    .arg(home.join("validation-build/swift"));
+                command
+            }
+            Check::ExtensionTests => {
+                let mut command = Command::new(&self.node);
+                command.args(["--test", "extension/tests/*.test.js"]);
+                command
+            }
+            Check::NativeBrowser => {
+                let mut command = Command::new(&self.python);
+                command.args([
+                    "-m",
+                    "pytest",
+                    "-qs",
+                    "e2e/test_rust_memory_first.py",
+                    "e2e/test_reading_dashboard.py",
+                ]);
+                command
+            }
+            Check::BrowserLifecycle
+            | Check::InstalledBoundary
+            | Check::SemanticCorpus
+            | Check::WikiCorpus => {
+                let mut command = Command::new(&self.python);
+                command.args(["e2e/m3_installed.py", check.name()]);
+                command
+            }
+        };
+        let macos = self.bundle.join("Contents/MacOS");
+        command
+            .current_dir(&self.workspace)
+            .env("RUSTUP_TOOLCHAIN", "1.100.0")
+            .env("MIB_E2E_NATIVE_APP", &self.bundle)
+            .env("MIB_E2E_NATIVE_CORE", macos.join("mib-core"))
+            .env("MIB_MODEL_BRIDGE", macos.join("mib-model"))
+            .env(
+                "MIB_EMBEDDING_MODEL_PATH",
+                home.join("models/embeddinggemma-2-8bit-image70"),
+            )
+            .env("MIB_WIKI_MODEL_PATH", home.join("models/qwen3-0.6b-4bit"))
+            .env("MIB_E2E_ARTIFACTS", run.join(check.name()))
+            .env("MIB_VALIDATION_HOME", home)
+            .env("MIB_VALIDATION_PROFILE", &self.chrome_profile)
+            .env("MIB_VALIDATION_CANDIDATE", &self.candidate)
+            .env(
+                "MIB_VALIDATION_CORPUS_PAGES",
+                self.corpus_pages.unwrap_or(100).to_string(),
+            )
+            .env(
+                "MIB_VALIDATION_WIKI_SOURCES",
+                self.wiki_sources.unwrap_or(10).to_string(),
+            )
+            .env_remove("MIB_MCP_TOKEN")
+            .env_remove("MIB_E2E_NATIVE_SPEECH")
+            .env_remove("MIB_HOME")
+            .stdin(Stdio::null())
+            .process_group(0);
+        command
+    }
+}
+
+struct Run {
+    id: Uuid,
+    path: PathBuf,
+    journal: Journal,
+    start: Instant,
+    seq: u32,
+}
+
+impl Run {
+    fn append(&mut self, kind: Kind) -> StoreResult<()> {
+        self.seq += 1;
+        let elapsed = if self.seq == 1 {
+            0
+        } else {
+            self.start.elapsed().as_millis() as u64
+        };
+        self.journal.append(Event {
+            run_id: self.id.to_string(),
+            sequence: self.seq,
+            time: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            elapsed_ms: elapsed,
+            kind,
+        })
+    }
+}
+
+fn group_signal(child: &Child, signal: &str) -> io::Result<ExitStatus> {
+    Command::new("/bin/kill")
+        .args(["-s", signal, "--"])
+        .arg(format!("-{}", child.id()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
+fn stop_group(child: &mut Child) -> io::Result<()> {
+    let _ = group_signal(child, "TERM");
+    let deadline = Instant::now() + TERMINATION_GRACE;
+    while Instant::now() < deadline {
+        let _ = child.try_wait()?;
+        if !group_signal(child, "0").is_ok_and(|status| status.success()) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let _ = group_signal(child, "KILL");
+    let _ = child.wait()?;
+    Ok(())
+}
+
+fn supervise(
+    command: &mut Command,
+    check: Check,
+    run: &mut Run,
+    deadline: Instant,
+) -> StoreResult<(&'static str, String)> {
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return Ok((
+                "failed",
+                format!("Could not start the approved check ({})", error.kind()),
+            ));
+        }
+    };
+    let mut beat = Instant::now() + HEARTBEAT;
+    let result = loop {
+        let now = Instant::now();
+        if run.path.join("stop").exists() {
+            break Ok(("stopped", "Stopped by the operator.".into()));
+        }
+        if now >= deadline {
+            break Ok((
+                "deadline",
+                "Stopped to leave time for the final report.".into(),
+            ));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                break Ok((
+                    if status.success() { "passed" } else { "failed" },
+                    format!("Process {status}"),
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => break Err(error.into()),
+        }
+        if now >= beat {
+            if let Err(error) = run.append(Kind::Progress {
+                check: check.name().to_owned(),
+                observation: "The approved check is still running.".into(),
+            }) {
+                break Err(error);
+            }
+            beat = now + HEARTBEAT;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    stop_group(&mut child)?;
+    result
+}
+
+fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
+    plan.check_environment(home)?;
+    let id = Uuid::new_v4();
+    let path = validation::directory(home, id);
+    let journal = Journal::create(home, id)?;
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(plan.limit_seconds) - Duration::from_secs(5);
+    let mut run = Run {
+        id,
+        path,
+        journal,
+        start,
+        seq: 0,
+    };
+    let mut sleep_guard = Command::new("/usr/bin/caffeinate")
+        .args(["-i", "-w"])
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::null())
+        .spawn()
+        .ok();
+    let result = (|| {
+        run.append(Kind::Started {
+            objective: plan.objective.clone(),
+            candidate: plan.candidate.clone(),
+            version: plan.version.clone(),
+            profile: "Isolated Google Chrome validation profile".into(),
+            checks: plan
+                .checks
+                .iter()
+                .map(|check| check.name().to_owned())
+                .collect(),
+            limit_ms: plan.limit_seconds * 1000,
+            mode: plan.mode.clone(),
+        })?;
+        println!(
+            "{}",
+            json!({"run_id":id.to_string(),"journal":run.path.join("journal.ndjson")})
+        );
+        io::stdout().flush()?;
+        let mut reason = "complete";
+        let mut results = Vec::new();
+        for check in &plan.checks {
+            if run.path.join("stop").exists() {
+                reason = "stopped";
+                break;
+            }
+            if Instant::now() >= deadline {
+                reason = "deadline";
+                break;
+            }
+            let name = check.name();
+            let reference = format!("{name}.log");
+            let log = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(run.path.join(&reference))?;
+            let mut command = plan.command(*check, home, &run.path);
+            command.stdout(log.try_clone()?).stderr(log);
+            let action = format!(
+                "{:?} {}",
+                command.get_program(),
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            run.append(Kind::StepStarted {
+                check: name.into(),
+                action,
+            })?;
+            let (outcome, observed) = supervise(&mut command, *check, &mut run, deadline)
+                .unwrap_or_else(|error| ("failed", format!("Check supervisor failed: {error}")));
+            run.append(Kind::StepFinished {
+                check: name.into(),
+                outcome: outcome.into(),
+                expected: check.expected().into(),
+                observed,
+                evidence: reference,
+            })?;
+            results.push((name, outcome));
+            if matches!(outcome, "stopped" | "deadline") {
+                reason = outcome;
+                break;
+            }
+        }
+        let failed = results.iter().find(|(_, outcome)| *outcome == "failed");
+        let proposal = failed.or_else(|| results.last()).map(|(name, outcome)| Proposal {
+            check:(*name).to_owned(),
+            action:match *outcome {
+                "failed" => format!("Open {name}.log and reproduce the failing operation on the same candidate and fixture before changing the code."),
+                "passed" => format!("Keep {name}.log with the candidate and reuse the same fixture when comparing its next revision."),
+                _ => format!("Resume the unfinished {name} check in a new approved run and retain this partial record.")
+            },
+        });
+        let passed = results
+            .iter()
+            .filter(|(_, outcome)| *outcome == "passed")
+            .count();
+        let errors = results
+            .iter()
+            .filter(|(_, outcome)| *outcome == "failed")
+            .count();
+        run.append(Kind::Finished {
+            reason: reason.into(),
+            report: format!(
+                "{} of {} checks passed, {errors} failed, {} incomplete. End reason: {reason}.",
+                passed,
+                plan.checks.len(),
+                plan.checks.len() - passed - errors
+            ),
+            proposal,
+        })?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })();
+    if let Some(child) = &mut sleep_guard {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+pub fn stop(home: &Path, id: Uuid) -> StoreResult<()> {
+    let path = validation::directory(home, id);
+    if !fs::symlink_metadata(&path)?.is_dir()
+        || !fs::symlink_metadata(home.join("validation"))?.is_dir()
+    {
+        return Err("no such local validation run".into());
+    }
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path.join("stop"))
+    {
+        Ok(file) => file.sync_data()?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+pub fn dispatch(home: &Path, args: &[&str]) -> StoreResult<()> {
+    let output: Value =
+        match args {
+            ["preview", file] => {
+                let (plan, sha) = Plan::read(Path::new(file))?;
+                json!({"sha256":sha,"plan":plan})
+            }
+            ["run", file, "--approve", digest] => {
+                let (plan, sha) = Plan::read(Path::new(file))?;
+                if sha != *digest {
+                    return Err("validation approval does not match the plan".into());
+                }
+                return execute(&plan, home);
+            }
+            ["stop", id] => {
+                stop(home, Uuid::parse_str(id)?)?;
+                json!({"run_id":id,"stop_requested":true})
+            }
+            _ => return Err(
+                "usage: mib-core validation preview PLAN | run PLAN --approve SHA256 | stop RUN_ID"
+                    .into(),
+            ),
+        };
+    println!("{output}");
+    Ok(())
+}
