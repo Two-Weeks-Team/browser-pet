@@ -1,0 +1,29 @@
+# M3 acceptance
+
+The local acceptance candidate was `49da9601ba9b1bbb3adceabfd03a06feb0ba0461`, version 0.5.0. A signed Apple Silicon app and Google Chrome Stable 158 used a dedicated profile, native messaging registration and data directory. Test inputs were synthetic. See the [acceptance plan](superpowers/plans/2026-12-05-m3-autonomous-use.md) and [release and first-use plan](superpowers/plans/2026-12-05-m3-release-and-first-use.md).
+
+## Installed run
+
+| Check | Observed result |
+| --- | --- |
+| Time and outcome | 9 of 9 required checks passed. The journal recorded 150m 33.386s of active work. The report and proposal were saved after 150m 33.517s of wall-clock time. |
+| Chrome lifecycle | Saved an eligible page, restarted the app, found the record by keyword and meaning, and reopened its source. Open, scroll and highlight ran after confirmation. Ten cancellations and five hidden-instruction fixtures produced no browser action. |
+| Scope and audit | All four MCP tools returned scoped results. Fifty successful results matched the log. The excluded fixture was absent. A fresh client saw zero tools and the read was rejected after revocation. An explicit grant restored the same scoped read. |
+| Wiki sources | Screening excluded 3,000 of 3,000 protected fixtures and retained 2,971 of 3,000 ordinary fixtures. The long run checked source links and YouTube behavior in a separate Playwright Chromium profile. A follow-up on the same signed candidate and Chrome Stable profile verified two generated links to the expected source, opened that source, and excluded a protected fixture. |
+| Large-corpus indexing | Indexed 190,000 documents and 19,000 chart thumbnails. After a core restart, 120 of 120 keyword queries and 24 of 24 meaning queries found the expected sources. The image query returned chart sources. The indexing and restart check accounted for about 94 percent of active time. Its fixtures used templated bilingual material. |
+| Run control | The app showed start, progress and final states. Separate checks covered the app's stop button, deadline, interruption, cleanup and error reporting. |
+| Durable retrieval | All 29 stored events matched the journal before and after app and core restart. A new client outside the checkout started with a check name and retrieved the same run. A fresh local model used the retrieved evidence and returned the stored recovery action in its own response. Six returned reads matched the exposure log. Revocation blocked both tools used by the fresh client. |
+
+## External approval and recovery
+
+- On the final signed core, a wrong destination or payload hash was rejected, cancellation withheld the response, approval returned the exact previewed response, and a confirmed question was delivered once. The installed Codex connection demonstrated cancellation, approval and revocation. Claude Code exercised those same result controls on the earlier candidate `ad2d35e`. Direct Claude Code use on the final candidate was unrun because its temporary plugin needed a person to confirm activation. The temporary grants and registrations were removed.
+- An earlier real run failed when the Rust test processes inherited model verification variables. The failure was retrieved from stored evidence and reproduced on its original candidate. Removing those variables for the test subprocesses changed the affected suite from two of six passing to six of six passing. A separate Chrome test race was fixed by waiting for the visible source notice before closing the source tab.
+- The final proposal was followed in a short rerun of a deliberately revoked synthetic scope. The same fixture hash produced the same rejection and recovery after an explicit grant. A separate deliberately failing process on the final candidate produced a stored failure result and reproduction proposal.
+
+## Review and limitations
+
+Independent review reproduced the active-time calculation and found zero critical and zero important findings. Its minor findings included the templated corpus and proposal, the timing of the AI connection window, and the distinction between the Chrome Stable and Playwright Chromium checks.
+
+Opening the AI connection window immediately after an app restart could show a read error before the core became ready. Persisted MCP retrieval remained available after the core started. Opening the window after confirming core readiness showed the audit and allowed revocation.
+
+Local checks covered the Rust workspace, format and Clippy checks, a reproducible WASM build, Swift build and tests, Chrome extension tests, and 371 Python comparison tests with one optional test skipped. The GitHub exact-head and main CI results and regular-profile first use are separate release checkpoints. The earlier local acceptance applied to the implemented runtime, packaging and test trees.
