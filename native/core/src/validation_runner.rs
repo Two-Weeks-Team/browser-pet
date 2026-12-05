@@ -82,7 +82,7 @@ impl Check {
                 "Chrome connects to the installed candidate, saves, restores and opens the fixture."
             }
             Self::InstalledBoundary => {
-                "MCP scope, preview, audit, revocation and browser action checks pass."
+                "The four local MCP tools honor scope, record every read, and enforce revocation."
             }
             Self::SemanticCorpus => {
                 "New bilingual fixtures index and remain searchable through an installed core restart."
@@ -276,12 +276,6 @@ impl Plan {
             .env("RUSTUP_TOOLCHAIN", "1.100.0")
             .env("MIB_E2E_NATIVE_APP", &self.bundle)
             .env("MIB_E2E_NATIVE_CORE", macos.join("mib-core"))
-            .env("MIB_MODEL_BRIDGE", macos.join("mib-model"))
-            .env(
-                "MIB_EMBEDDING_MODEL_PATH",
-                home.join("models/embeddinggemma-2-8bit-image70"),
-            )
-            .env("MIB_WIKI_MODEL_PATH", home.join("models/qwen3-0.6b-4bit"))
             .env("MIB_E2E_ARTIFACTS", run.join(check.name()))
             .env("MIB_VALIDATION_HOME", home)
             .env("MIB_VALIDATION_PROFILE", &self.chrome_profile)
@@ -303,10 +297,25 @@ impl Plan {
             .env_remove("MIB_MCP_TOKEN")
             .env_remove("MIB_E2E_NATIVE_SPEECH")
             .env_remove("MIB_HOME")
+            .env_remove("MIB_MODEL_BRIDGE")
+            .env_remove("MIB_EMBEDDING_MODEL_PATH")
+            .env_remove("MIB_WIKI_MODEL_PATH")
             .env_remove("NODE_OPTIONS")
             .env_remove("PYTHONPATH")
             .stdin(Stdio::null())
             .process_group(0);
+        if matches!(
+            check,
+            Check::NativeBrowser | Check::SemanticCorpus | Check::WikiCorpus
+        ) {
+            command
+                .env("MIB_MODEL_BRIDGE", macos.join("mib-model"))
+                .env(
+                    "MIB_EMBEDDING_MODEL_PATH",
+                    home.join("models/embeddinggemma-2-8bit-image70"),
+                )
+                .env("MIB_WIKI_MODEL_PATH", home.join("models/qwen3-0.6b-4bit"));
+        }
         command
     }
 }
