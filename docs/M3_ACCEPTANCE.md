@@ -8,7 +8,9 @@ Both Codex and Claude Code used the signed app's isolated synthetic library. The
 
 ### General autonomous-use acceptance
 
-Roadmap acceptance criterion 8 is still pending for this release candidate. Run `46b59e56` is exercising the same signed candidate with a newly approved nine-check plan in a separate isolated profile. That plan fixes the workload at 185,000 documents, 6,000 chart images and 6,000 wiki fixtures. Acceptance requires at least 120 minutes of active work and no more than 180 minutes elapsed, including saved results and the proposal. The proposal and its evidence must also be retrieved and verified from a fresh client.
+Run `46b59e56` completed all nine checks with the same signed candidate in a separate isolated profile. Its approved plan fixed the workload at 185,000 documents, 6,000 chart images and 6,000 wiki fixtures. It saved the report and proposal after 106m 11.180s elapsed and recorded 106m 11.028s of active work. Roadmap acceptance criterion 8 remains pending because it requires at least 120 minutes of active work in a single run.
+
+The signed app displayed the final nine-check report. All 26 events matched the original journal before and after app and core restart. A fresh local client retrieved the run and proposal. The six returned reads matched the exposure log, and revocation denied further reads. Replaying the proposal with the same synthetic fixture reproduced the denied read and then retrieved the record after an explicit grant.
 
 ### Full-corpus stress measurement
 
