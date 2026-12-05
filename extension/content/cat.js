@@ -263,6 +263,10 @@
       reply(gate.removed ? null : snapshotPage());
       return;
     }
+    if (msg.type === "browser_action_source") {
+      reply(sender.id === chrome.runtime.id && !gate.removed ? { url: location.href } : null);
+      return;
+    }
     if (msg.type === "approved_page_action") {
       if (sender.id !== chrome.runtime.id || gate.removed) {
         reply({ ok: false, reason: "unavailable" });

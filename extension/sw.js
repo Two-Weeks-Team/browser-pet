@@ -41,14 +41,17 @@ const browserActions = createBrowserActions({
       await chrome.tabs.create({ url: action.url, windowId });
       return true;
     }
+    // The extension has no tabs permission. Ask only the bound tab's top frame for its URL.
+    const source = await chrome.tabs.sendMessage(tabId, { type: "browser_action_source" }, { frameId: 0 }).catch(() => null);
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab) return "source_closed";
     if (tab.incognito) return "unavailable";
     if (tab.windowId !== windowId) return "source_window_changed";
-    if (tab.url && normalize_url(tab.url) !== normalize_url(action.url)) return "source_changed";
+    if (typeof source?.url !== "string") return "receiver_unavailable";
+    if (normalize_url(source.url) !== normalize_url(action.url)) return "source_changed";
     try {
       const response = await chrome.tabs.sendMessage(tab.id, {
-        type: "approved_page_action", kind: action.kind, url: action.url, quote: action.quote,
+        type: "approved_page_action", kind: action.kind, url: source.url, quote: action.quote,
       }, { frameId: 0 });
       return response?.ok === true ? true : response?.reason || "receiver_unavailable";
     } catch (_) {

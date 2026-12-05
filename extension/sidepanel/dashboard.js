@@ -100,17 +100,25 @@ function escapeMarkdown(text) {
 }
 
 async function requestSourceAction(kind, url, quote) {
-  const proposed = await chrome.runtime.sendMessage({ type: "browser_action_preview", action: { kind, url, quote } }).catch(() => null);
-  if (!proposed?.ok) {
+  try {
+    const { id: windowId } = await chrome.windows.getCurrent();
+    const [tab] = await chrome.tabs.query({ active: true, windowId });
+    const proposed = await chrome.runtime.sendMessage({
+      type: "browser_action_preview", window_id: windowId, tab_id: tab?.id, action: { kind, url, quote },
+    });
+    if (!proposed?.ok) {
+      status.textContent = "이 원문은 조작할 수 없어요.";
+      return;
+    }
+    const { preview } = proposed;
+    const action = kind === "highlight" ? "이 문장을 강조할까요?" : "이 문장으로 스크롤할까요?";
+    const approved = window.confirm(`${action}\n${preview.url}\n${preview.quote}`);
+    const result = await chrome.runtime.sendMessage({ type: "browser_action_confirm", ticket: proposed.ticket, approved }).catch(() => null);
+    status.textContent = !approved ? "취소했어요." : result?.ok
+      ? "원문에서 문장을 찾았어요." : "원본을 연 뒤 같은 탭에서 다시 시도해 주세요.";
+  } catch (_) {
     status.textContent = "이 원문은 조작할 수 없어요.";
-    return;
   }
-  const { preview } = proposed;
-  const action = kind === "highlight" ? "이 문장을 강조할까요?" : "이 문장으로 스크롤할까요?";
-  const approved = window.confirm(`${action}\n${preview.url}\n${preview.quote}`);
-  const result = await chrome.runtime.sendMessage({ type: "browser_action_confirm", ticket: proposed.ticket, approved }).catch(() => null);
-  status.textContent = !approved ? "취소했어요." : result?.ok
-    ? "원문에서 문장을 찾았어요." : "원본을 연 뒤 같은 탭에서 다시 시도해 주세요.";
 }
 
 function renderWiki(wiki, topics) {
