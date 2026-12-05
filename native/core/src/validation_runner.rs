@@ -140,7 +140,9 @@ impl Plan {
             || plan.limit_seconds < 10
             || plan.limit_seconds > validation::MAX_RUN_MS / 1000
             || !matches!(plan.mode.as_str(), "regression" | "acceptance")
-            || (plan.mode == "acceptance" && (plan.limit_seconds < 7200 || plan.checks.len() != 9))
+            || (plan.mode == "acceptance"
+                && (plan.limit_seconds * 1000 < validation::MIN_ACCEPTANCE_LIMIT_MS
+                    || plan.checks.len() != 9))
             || plan
                 .corpus_pages
                 .is_some_and(|pages| !(100..=200_000).contains(&pages))
@@ -166,7 +168,7 @@ impl Plan {
         Ok((plan, format!("{:x}", Sha256::digest(bytes))))
     }
 
-    fn check_environment(&self, home: &Path) -> StoreResult<()> {
+    fn check_environment(&self, home: &Path) -> StoreResult<PathBuf> {
         let home = fs::canonicalize(home)?;
         let workspace = fs::canonicalize(&self.workspace)?;
         let bundle = fs::canonicalize(&self.bundle)?;
@@ -174,9 +176,8 @@ impl Plan {
         let root = home
             .parent()
             .ok_or("validation home needs an isolated parent")?;
-        if !root.join(".memex-validation").is_file()
-            || !bundle.starts_with(root)
-            || !profile.starts_with(root)
+        if qa_root(&bundle) != Some(root)
+            || qa_root(&profile) != Some(root)
             || profile.starts_with(&home)
             || !profile
                 .join("NativeMessagingHosts/dev.memexinbrowser.relay.json")
@@ -209,7 +210,7 @@ impl Plan {
         {
             return Err("validation source differs from the approved candidate".into());
         }
-        Ok(())
+        Ok(root.to_path_buf())
     }
 
     fn command(&self, check: Check, home: &Path, run: &Path) -> Command {
@@ -320,6 +321,24 @@ impl Plan {
     }
 }
 
+fn qa_root(path: &Path) -> Option<&Path> {
+    path.ancestors().skip(1).find(|parent| {
+        fs::symlink_metadata(parent.join(".memex-validation")).is_ok_and(|marker| marker.is_file())
+    })
+}
+
+fn reserve_qa_root(root: &Path) -> StoreResult<fs::File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join(".memex-validation"))?;
+    FileExt::try_lock_exclusive(&lock).map_err(|error| {
+        format!("could not reserve the isolated validation app and profile: {error}")
+    })?;
+    Ok(lock)
+}
+
 struct Run {
     id: Uuid,
     path: PathBuf,
@@ -351,19 +370,21 @@ fn observation(run: &Path, name: &str, fallback: String) -> (String, String) {
 
 impl Run {
     fn append(&mut self, kind: Kind) -> StoreResult<()> {
-        self.seq += 1;
-        let elapsed = if self.seq == 1 {
+        let sequence = self.seq + 1;
+        let elapsed = if sequence == 1 {
             0
         } else {
             self.start.elapsed().as_millis() as u64
         };
         self.journal.append(Event {
             run_id: self.id.to_string(),
-            sequence: self.seq,
+            sequence,
             time: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             elapsed_ms: elapsed,
             kind,
-        })
+        })?;
+        self.seq = sequence;
+        Ok(())
     }
 }
 
@@ -418,6 +439,7 @@ fn candidate_processes(bundle: &Path) -> io::Result<Vec<libc::pid_t>> {
         let command = command.trim_start();
         if std::iter::once(&macos).chain(alias.iter()).any(|path| {
             command == format!("{}/MemexInBrowserApp", path.display())
+                || command == format!("{}/MemexInBrowserApp --qa-background", path.display())
                 || matches!(
                     command.strip_prefix(&format!("{}/mib-core run", path.display())),
                     Some("" | " --app-keys-stdin" | " --memory-key-stdin")
@@ -514,8 +536,9 @@ fn supervise(
     result
 }
 
-fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
-    plan.check_environment(home)?;
+fn execute(plan: &Plan, home: &Path, digest: String) -> StoreResult<()> {
+    let root = plan.check_environment(home)?;
+    let _resources = reserve_qa_root(&root)?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -530,7 +553,8 @@ fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
     let path = validation::directory(home, id);
     let journal = Journal::create(home, id)?;
     let start = Instant::now();
-    let deadline = start + Duration::from_secs(plan.limit_seconds) - Duration::from_secs(5);
+    let deadline =
+        start + Duration::from_millis(plan.limit_seconds * 1000 - validation::REPORT_RESERVE_MS);
     let mut run = Run {
         id,
         path,
@@ -557,6 +581,7 @@ fn execute(plan: &Plan, home: &Path) -> StoreResult<()> {
                 .collect(),
             limit_ms: plan.limit_seconds * 1000,
             mode: plan.mode.clone(),
+            plan_sha256: Some(digest),
         })?;
         println!(
             "{}",
@@ -702,6 +727,9 @@ pub fn stop(home: &Path, id: Uuid) -> StoreResult<()> {
     {
         return Err("no such local validation run".into());
     }
+    if !validation::supervisor_active(home, id)? {
+        return Err("the validation supervisor is no longer running".into());
+    }
     match OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -727,7 +755,7 @@ pub fn dispatch(home: &Path, args: &[&str]) -> StoreResult<()> {
                 if sha != *digest {
                     return Err("validation approval does not match the plan".into());
                 }
-                return execute(&plan, home);
+                return execute(&plan, home, sha);
             }
             ["stop", id] => {
                 stop(home, Uuid::parse_str(id)?)?;
@@ -769,5 +797,29 @@ fn screen_wiki(home: &Path) -> StoreResult<()> {
         };
         writeln!(output, "{}", json!({"permitted":allowed}))?;
         output.flush()?;
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn resources_in_one_marked_root_cannot_be_reserved_by_two_runs() {
+        let root =
+            std::env::temp_dir().join(format!("mib-reservation-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(root.join("profiles/chrome")).unwrap();
+        fs::create_dir_all(root.join("apps/Memex in Browser.app")).unwrap();
+        fs::write(root.join(".memex-validation"), "").unwrap();
+        assert_eq!(qa_root(&root.join("profiles/chrome")), Some(root.as_path()));
+        assert_eq!(
+            qa_root(&root.join("apps/Memex in Browser.app")),
+            Some(root.as_path())
+        );
+        let first = reserve_qa_root(&root).unwrap();
+        assert!(reserve_qa_root(&root).is_err());
+        drop(first);
+        assert!(reserve_qa_root(&root).is_ok());
+        fs::remove_dir_all(root).unwrap();
     }
 }

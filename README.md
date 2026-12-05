@@ -33,7 +33,7 @@ Turn on YouTube recording in the dashboard for each Chrome profile you want to i
 
 Use an Apple Silicon Mac with at least 16 GB of memory, Google Chrome, Xcode with Swift 6.2 or later and the Metal Toolchain, and Rust installed through rustup.
 
-Run these commands from the macOS account that will use Memex. If Memex is already running, choose **종료** from its Mac menu bar before upgrading.
+Run these commands from the macOS account that will use Memex. If Memex is already running, choose **종료** from its Mac menu bar before upgrading. Make a private, verified recovery copy of the installed app, its data folder, the native messaging host registration and the registered Chrome extension folder. Keep the existing Keychain item in place. Database migrations are forward-only, so an older app needs the pre-upgrade data copy.
 
 ```sh
 xcodebuild -downloadComponent MetalToolchain

@@ -48,3 +48,29 @@ fn validation_requires_approval_of_the_exact_plan_before_creating_a_run() {
     assert!(!home.join("validation").exists());
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn minimum_acceptance_limit_leaves_time_for_the_final_report() {
+    let home = std::env::temp_dir().join(format!("mib-validation-{}", Uuid::new_v4().simple()));
+    fs::create_dir(&home).unwrap();
+    let file = home.join("plan.json");
+    let mut plan = json!({
+        "objective":"Check all acceptance work", "candidate":"a".repeat(40), "version":"0.5.0",
+        "mode":"acceptance", "limit_seconds":7200,
+        "checks":["browser_lifecycle","installed_boundary","native_browser","rust_tests","rust_lint","swift_tests","extension_tests","wiki_corpus","semantic_corpus"],
+        "workspace":"/tmp/source", "bundle":"/tmp/app", "chrome_profile":"/tmp/chrome",
+        "cargo":"/tmp/cargo", "node":"/tmp/node", "python":"/tmp/python"
+    });
+    for (seconds, accepted) in [(7200, false), (7205, false), (7206, true), (10_800, true)] {
+        plan["limit_seconds"] = json!(seconds);
+        fs::write(&file, plan.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_mib-core"))
+            .args(["validation", "preview"])
+            .arg(&file)
+            .env("MIB_HOME", &home)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), accepted, "{seconds} seconds");
+    }
+    fs::remove_dir_all(home).unwrap();
+}

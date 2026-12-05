@@ -1,17 +1,20 @@
 use crate::StoreResult;
 use chrono::DateTime;
+use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 const MIN_ACCEPTANCE_MS: u64 = 120 * 60 * 1000;
+pub(crate) const REPORT_RESERVE_MS: u64 = 5_000;
+pub(crate) const MIN_ACCEPTANCE_LIMIT_MS: u64 = MIN_ACCEPTANCE_MS + REPORT_RESERVE_MS + 1_000;
 pub const MAX_RUN_MS: u64 = 180 * 60 * 1000;
 const MAX_EVENT_BYTES: usize = 24 * 1024;
 const MAX_EVENTS: usize = 250;
@@ -37,6 +40,8 @@ pub enum Kind {
         checks: Vec<String>,
         limit_ms: u64,
         mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_sha256: Option<String>,
     },
     StepStarted {
         check: String,
@@ -96,6 +101,7 @@ fn project(events: &[Event]) -> StoreResult<Projection> {
                 checks,
                 limit_ms,
                 mode,
+                plan_sha256,
             },
         ..
     }) = events.first()
@@ -110,7 +116,17 @@ fn project(events: &[Event]) -> StoreResult<Projection> {
         || !matches!(mode.as_str(), "regression" | "acceptance")
         || *limit_ms == 0
         || *limit_ms > MAX_RUN_MS
-        || (mode == "acceptance" && (*limit_ms < MIN_ACCEPTANCE_MS || checks.len() != 9))
+        || plan_sha256.as_ref().is_some_and(|hash| {
+            hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        || (mode == "acceptance"
+            && (*limit_ms
+                < if plan_sha256.is_some() {
+                    MIN_ACCEPTANCE_LIMIT_MS
+                } else {
+                    MIN_ACCEPTANCE_MS
+                }
+                || checks.len() != 9))
         || checks.is_empty()
         || checks.len() > 30
         || checks.iter().any(|check| !valid_text(check, 64))
@@ -202,7 +218,10 @@ pub fn directory(home: &Path, id: Uuid) -> PathBuf {
 
 pub struct Journal {
     file: File,
+    directory: PathBuf,
+    _supervisor: File,
     events: Vec<Event>,
+    needs_recovery: bool,
 }
 
 impl Journal {
@@ -213,6 +232,13 @@ impl Journal {
             .mode(0o700)
             .create(path.parent().unwrap())?;
         fs::DirBuilder::new().mode(0o700).create(&path)?;
+        let supervisor = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path.join("supervisor.lock"))?;
+        FileExt::try_lock_exclusive(&supervisor)?;
+        write_commit_offset(&path, 0)?;
         let file = OpenOptions::new()
             .create_new(true)
             .append(true)
@@ -220,29 +246,101 @@ impl Journal {
             .open(path.join("journal.ndjson"))?;
         Ok(Self {
             file,
+            directory: path,
+            _supervisor: supervisor,
             events: Vec::new(),
+            needs_recovery: false,
         })
     }
 
     pub fn append(&mut self, event: Event) -> StoreResult<()> {
+        self.append_with(event, File::sync_data)
+    }
+
+    fn append_with(
+        &mut self,
+        event: Event,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> StoreResult<()> {
+        if self.needs_recovery {
+            return Err("validation journal needs recovery".into());
+        }
         if self.events.len() >= MAX_EVENTS {
             return Err("validation journal is full".into());
         }
+        let offset = self.file.metadata()?.len();
         self.events.push(event);
-        let result = project(&self.events).and_then(|_| {
+        let line = project(&self.events).and_then(|_| {
             let mut line = serde_json::to_vec(self.events.last().unwrap())?;
             line.push(b'\n');
             if line.len() > MAX_EVENT_BYTES {
                 return Err("validation event is too large".into());
             }
-            self.file.write_all(&line)?;
-            self.file.sync_data()?;
-            Ok(())
+            Ok(line)
         });
-        if result.is_err() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                self.events.pop();
+                return Err(error);
+            }
+        };
+        let result = self
+            .file
+            .write_all(&line)
+            .and_then(|()| sync(&self.file))
+            .and_then(|()| write_commit_offset(&self.directory, offset + line.len() as u64));
+        if let Err(error) = result {
             self.events.pop();
+            if self
+                .file
+                .set_len(offset)
+                .and_then(|()| self.file.sync_data())
+                .is_err()
+            {
+                self.needs_recovery = true;
+                return Err(format!(
+                    "validation journal needs recovery after append failed: {error}"
+                )
+                .into());
+            }
+            return Err(error.into());
         }
-        result
+        Ok(())
+    }
+}
+
+fn write_commit_offset(directory: &Path, offset: u64) -> io::Result<()> {
+    // Readers see only this synced prefix even if an append is cut short.
+    let staging = directory.join(".journal-offset.tmp");
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&staging)?;
+    let result = writeln!(file, "{offset}")
+        .and_then(|()| file.sync_data())
+        .and_then(|()| fs::rename(&staging, directory.join("journal.offset")));
+    if result.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
+}
+
+pub(crate) fn supervisor_active(home: &Path, id: Uuid) -> io::Result<bool> {
+    let lock = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(directory(home, id).join("supervisor.lock"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match FileExt::try_lock_shared(&lock) {
+        Ok(()) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
@@ -260,7 +358,20 @@ fn read_journal(home: &Path, id: Uuid) -> StoreResult<Option<Vec<Event>>> {
     {
         return Err("validation journal must live in the local run directory".into());
     }
-    let mut file = BufReader::new(File::open(path)?);
+    let file = File::open(path)?;
+    let committed = match fs::read_to_string(directory.join("journal.offset")) {
+        Ok(offset) => {
+            let offset: u64 = offset.trim().parse()?;
+            if offset > file.metadata()?.len() {
+                return Err("validation journal is shorter than its committed data".into());
+            }
+            offset
+        }
+        // Older completed journals had no separate commit offset.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => file.metadata()?.len(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut file = BufReader::new(file.take(committed));
     let mut buffer = Vec::new();
     let mut events = Vec::new();
     let run_id = id.to_string();
@@ -288,9 +399,10 @@ fn read_journal(home: &Path, id: Uuid) -> StoreResult<Option<Vec<Event>>> {
     Ok((!events.is_empty()).then_some(events))
 }
 
-pub fn replay(db: &mut Connection, home: &Path, id: Uuid) -> StoreResult<()> {
+pub fn replay(db: &mut Connection, home: &Path, id: Uuid) -> StoreResult<bool> {
+    let active = supervisor_active(home, id)?;
     let Some(events) = read_journal(home, id)? else {
-        return Ok(());
+        return Ok(false);
     };
     let projection = project(&events)?;
     let Kind::Started {
@@ -301,12 +413,17 @@ pub fn replay(db: &mut Connection, home: &Path, id: Uuid) -> StoreResult<()> {
         checks,
         limit_ms,
         mode,
+        plan_sha256,
     } = &events[0].kind
     else {
         unreachable!()
     };
     let finish = events.last().unwrap();
-    let state = projection.finished.as_deref().unwrap_or("running");
+    let state = match projection.finished.as_deref() {
+        Some(state) => state,
+        None if active => "running",
+        None => "interrupted",
+    };
     let accepted = mode == "acceptance"
         && state == "complete"
         && projection.active_ms >= MIN_ACCEPTANCE_MS
@@ -325,8 +442,10 @@ pub fn replay(db: &mut Connection, home: &Path, id: Uuid) -> StoreResult<()> {
     let summary = json!({
         "record_id":format!("run:{id}"), "run_id":id.to_string(), "objective":objective, "candidate":candidate,
         "version":version, "profile":profile, "mode":mode, "checks":checks, "limit_ms":limit_ms,
+        "plan_sha256":plan_sha256,
         "started_at":events[0].time, "time":finish.time, "elapsed_ms":finish.elapsed_ms, "active_ms":projection.active_ms,
-        "state":state, "outcomes":projection.outcomes, "current":projection.current.map(|(check,_)| check),
+        "state":state, "outcomes":projection.outcomes,
+        "current":projection.current.filter(|_| state == "running").map(|(check,_)| check),
         "acceptance_passed":accepted
     });
     let tx = db.transaction()?;
@@ -364,7 +483,7 @@ pub fn replay(db: &mut Connection, home: &Path, id: Uuid) -> StoreResult<()> {
         }
     }
     tx.commit()?;
-    Ok(())
+    Ok(state != "running")
 }
 
 pub fn record(db: &Connection, id: &str) -> rusqlite::Result<Option<Value>> {
@@ -438,9 +557,146 @@ impl Ingestion {
                 continue;
             };
             let signature = (metadata.len(), modified);
-            if self.seen.get(&id) != Some(&signature) && replay(db, home, id).is_ok() {
+            if self.seen.get(&id) != Some(&signature)
+                && replay(db, home, id).is_ok_and(|ended| ended)
+            {
                 self.seen.insert(id, signature);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    fn event(id: Uuid, sequence: u32, kind: Kind) -> Event {
+        Event {
+            run_id: id.to_string(),
+            sequence,
+            time: "2026-12-05T04:10:22Z".into(),
+            elapsed_ms: u64::from(sequence - 1) * 100,
+            kind,
+        }
+    }
+
+    #[test]
+    fn interrupted_supervisor_leaves_its_last_complete_event_searchable() {
+        let home = std::env::temp_dir().join(format!("mib-recovery-{}", Uuid::new_v4().simple()));
+        let id = Uuid::new_v4();
+        let mut journal = Journal::create(&home, id).unwrap();
+        journal
+            .append(event(
+                id,
+                1,
+                Kind::Started {
+                    objective: "Verify an interrupted run".into(),
+                    candidate: "a".repeat(40),
+                    version: "0.5.0".into(),
+                    profile: "QA profile".into(),
+                    checks: vec!["rust_tests".into()],
+                    limit_ms: 60_000,
+                    mode: "regression".into(),
+                    plan_sha256: None,
+                },
+            ))
+            .unwrap();
+        journal
+            .append(event(
+                id,
+                2,
+                Kind::StepStarted {
+                    check: "rust_tests".into(),
+                    action: "cargo test".into(),
+                },
+            ))
+            .unwrap();
+        let mut db = crate::open_memory(&home.join("test.sqlite3"), &[1; 32]).unwrap();
+        let mut ingest = Ingestion::default();
+        ingest.tick(&mut db, &home);
+        assert_eq!(
+            record(&db, &id.to_string()).unwrap().unwrap()["state"],
+            "running"
+        );
+        drop(journal);
+        ingest.last = None;
+        ingest.tick(&mut db, &home);
+        assert_eq!(
+            record(&db, &id.to_string()).unwrap().unwrap()["state"],
+            "interrupted"
+        );
+        assert!(crate::validation_runner::stop(&home, id).is_err());
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(directory(&home, id).join("journal.ndjson"))
+            .unwrap();
+        file.write_all(b"{\"kind\":\"interrupted-tail").unwrap();
+        drop(file);
+        ingest.last = None;
+        ingest.tick(&mut db, &home);
+        let saved = record(&db, &id.to_string()).unwrap().unwrap();
+        assert_eq!(saved["state"], "interrupted");
+        assert_eq!(saved["events"].as_array().unwrap().len(), 2);
+        assert!(saved["current"].is_null());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn failed_flush_leaves_the_committed_offset_and_sequence_unchanged() {
+        let home = std::env::temp_dir().join(format!("mib-flush-{}", Uuid::new_v4().simple()));
+        let id = Uuid::new_v4();
+        let mut journal = Journal::create(&home, id).unwrap();
+        let started = event(
+            id,
+            1,
+            Kind::Started {
+                objective: "Verify recovery from an unsuccessful flush".into(),
+                candidate: "a".repeat(40),
+                version: "0.5.0".into(),
+                profile: "QA profile".into(),
+                checks: vec!["rust_tests".into()],
+                limit_ms: 60_000,
+                mode: "regression".into(),
+                plan_sha256: None,
+            },
+        );
+        journal.append(started.clone()).unwrap();
+        let path = directory(&home, id);
+        let offset = fs::read_to_string(path.join("journal.offset")).unwrap();
+        let len = fs::metadata(path.join("journal.ndjson")).unwrap().len();
+        let step = event(
+            id,
+            2,
+            Kind::StepStarted {
+                check: "rust_tests".into(),
+                action: "cargo test".into(),
+            },
+        );
+        assert!(
+            journal
+                .append_with(step.clone(), |_| Err(io::Error::other(
+                    "injected sync failure"
+                )))
+                .is_err()
+        );
+        assert_eq!(
+            fs::metadata(path.join("journal.ndjson")).unwrap().len(),
+            len
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("journal.offset")).unwrap(),
+            offset
+        );
+        assert_eq!(
+            read_journal(&home, id).unwrap().unwrap(),
+            vec![started.clone()]
+        );
+        journal.append(step.clone()).unwrap();
+        assert_eq!(
+            read_journal(&home, id).unwrap().unwrap(),
+            vec![started, step]
+        );
+        drop(journal);
+        fs::remove_dir_all(home).unwrap();
     }
 }

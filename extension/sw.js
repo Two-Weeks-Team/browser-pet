@@ -28,14 +28,16 @@ function loadReadingRules() {
   });
   return readingRulesReady;
 }
+async function allowedBrowserSource(url, quote) {
+  await loadReadingRules();
+  if (!capture_allowed(url, "", quote || "")) return false;
+  const { hidden_sites: hidden = [] } = await chrome.storage.local.get(["hidden_sites"]);
+  return !hidden.includes(new URL(url).origin);
+}
+
 const browserActions = createBrowserActions({
   panel: chrome.runtime.getURL("sidepanel/sidepanel.html"),
-  async allowed(url, quote) {
-    await loadReadingRules();
-    if (!capture_allowed(url, "", quote || "")) return false;
-    const { hidden_sites: hidden = [] } = await chrome.storage.local.get(["hidden_sites"]);
-    return !hidden.includes(new URL(url).origin);
-  },
+  allowed: allowedBrowserSource,
   async perform(action, { windowId, tabId }) {
     if (action.kind === "open") {
       await chrome.tabs.create({ url: action.url, windowId });
@@ -43,12 +45,14 @@ const browserActions = createBrowserActions({
     }
     // The extension has no tabs permission. Ask only the bound tab's top frame for its URL.
     const source = await chrome.tabs.sendMessage(tabId, { type: "browser_action_source" }, { frameId: 0 }).catch(() => null);
+    const allowed = typeof source?.url === "string" && await allowedBrowserSource(source.url, action.quote);
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab) return "source_closed";
     if (tab.incognito) return "unavailable";
     if (tab.windowId !== windowId) return "source_window_changed";
     if (typeof source?.url !== "string") return "receiver_unavailable";
     if (normalize_url(source.url) !== normalize_url(action.url)) return "source_changed";
+    if (!allowed) return "excluded";
     try {
       const response = await chrome.tabs.sendMessage(tab.id, {
         type: "approved_page_action", kind: action.kind, url: source.url, quote: action.quote,

@@ -16,8 +16,10 @@ pub fn stdio(home: &Path) -> io::Result<()> {
         .ok()
         .filter(|token| token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()));
     serve(io::stdin().lock(), io::stdout().lock(), |request| {
-        let token = token.as_deref()?;
-        exchange(home, token, request).ok()
+        token
+            .as_deref()
+            .map(|token| exchange(home, token, request))
+            .transpose()
     })
 }
 
@@ -37,7 +39,7 @@ fn exchange(home: &Path, token: &str, request: Value) -> io::Result<Value> {
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    mut request_to_core: impl FnMut(Value) -> Option<Value>,
+    mut request_to_core: impl FnMut(Value) -> io::Result<Option<Value>>,
 ) -> io::Result<()> {
     let mut initialized = false;
     let mut line = Vec::new();
@@ -70,7 +72,7 @@ fn serve(
 fn handle(
     request: Value,
     initialized: &mut bool,
-    core: &mut impl FnMut(Value) -> Option<Value>,
+    core: &mut impl FnMut(Value) -> io::Result<Option<Value>>,
 ) -> Option<Value> {
     let id = &request["id"];
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
@@ -128,21 +130,25 @@ fn handle(
         _ if !*initialized && !modern => {
             return Some(rpc_error(id, -32600, "Initialize the MCP connection"));
         }
-        "tools/list" => {
-            let tools = core(json!({"type":"mcp_list"}))
-                .and_then(|reply| reply["tools"].as_array().cloned())
-                .unwrap_or_default();
-            json!({"tools":tools})
-        }
-        "prompts/list" => {
-            let prompts = core(json!({"type":"mcp_prompt_list"}))
-                .and_then(|reply| reply["prompts"].as_array().cloned())
-                .unwrap_or_default();
-            json!({"prompts":prompts})
+        "tools/list" | "prompts/list" => {
+            let (request_type, reply_type, key) = if method == "tools/list" {
+                ("mcp_list", "mcp_tools", "tools")
+            } else {
+                ("mcp_prompt_list", "mcp_prompts", "prompts")
+            };
+            match core(json!({"type":request_type})) {
+                Ok(None) => json!({(key):[]}),
+                Ok(Some(reply)) if reply["type"] == reply_type && reply[key].is_array() => {
+                    json!({(key):reply[key]})
+                }
+                _ => return Some(core_unavailable(id)),
+            }
         }
         "prompts/get" => {
             match core(json!({"type":"mcp_prompt_get","name":request["params"]["name"]})) {
-                Some(reply) if reply["type"] == "mcp_handoff" => reply["payload"].clone(),
+                Ok(Some(reply)) if reply["type"] == "mcp_handoff" => reply["payload"].clone(),
+                Ok(Some(reply)) if store_unavailable(&reply) => return Some(core_unavailable(id)),
+                Err(_) => return Some(core_unavailable(id)),
                 _ => return Some(rpc_error(id, -32602, "No approved question is available")),
             }
         }
@@ -152,9 +158,11 @@ fn handle(
                 "arguments":request["params"]["arguments"],
             }));
             match reply {
-                Some(reply) if reply["type"] == "mcp_result" => {
+                Ok(Some(reply)) if reply["type"] == "mcp_result" => {
                     tool_result(&reply["payload"].to_string(), false)
                 }
+                Ok(Some(reply)) if store_unavailable(&reply) => return Some(core_unavailable(id)),
+                Err(_) => return Some(core_unavailable(id)),
                 _ => tool_result("Memory access is unavailable or not granted.", true),
             }
         }
@@ -169,6 +177,18 @@ fn handle(
 
 fn tool_result(text: &str, is_error: bool) -> Value {
     json!({"isError":is_error,"content":[{"type":"text","text":text}]})
+}
+
+fn store_unavailable(reply: &Value) -> bool {
+    reply["type"] == "mcp_error" && reply["code"] == "store_unavailable"
+}
+
+fn core_unavailable(id: &Value) -> Value {
+    rpc_error(
+        id,
+        -32001,
+        "The Memex core is unavailable. Please retry when it is ready.",
+    )
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {

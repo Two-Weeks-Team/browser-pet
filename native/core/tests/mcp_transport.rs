@@ -300,7 +300,16 @@ fn external_result_waits_for_the_exact_preview_and_cancel_withholds_it() {
                 thread::sleep(Duration::from_millis(15));
             };
             assert_eq!(preview["destination"], destination);
-            assert_eq!(preview["payload"]["records"][0]["record_id"], public);
+            assert!(preview.get("payload_text").is_none());
+            let detail = core.request(
+                "mcp_admin",
+                &admin,
+                json!({"type":"mcp_pending_detail","id":preview["id"]}),
+            );
+            assert_eq!(detail["payload_sha256"], preview["payload_sha256"]);
+            let payload: Value =
+                serde_json::from_str(detail["payload_text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["records"][0]["record_id"], public);
             let mut choice = json!({
                 "type":"mcp_decide","id":preview["id"],"decision":decision,
                 "destination":preview["destination"],"payload_sha256":"wrong"
@@ -321,7 +330,7 @@ fn external_result_waits_for_the_exact_preview_and_cancel_withholds_it() {
                 assert_eq!(reply["isError"], false);
                 let sent: Value =
                     serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
-                assert_eq!(sent, preview["payload"]);
+                assert_eq!(sent, payload);
             } else {
                 assert_eq!(reply["isError"], true);
                 assert!(!reply.to_string().contains("Shared synthetic bridge"));
@@ -475,4 +484,23 @@ fn only_a_confirmed_question_reaches_the_chosen_client_once() {
     assert_eq!(log["calls"][0]["tool"], "handoff");
     assert_eq!(log["calls"][0]["destination"], "Synthetic external A");
     assert_eq!(log["calls"][0]["payload_sha256"], preview["payload_sha256"]);
+}
+
+#[test]
+fn configured_client_can_distinguish_core_unavailable_from_no_tools() {
+    let home = std::env::temp_dir().join(format!("mib-mcp-{}", Uuid::new_v4().simple()));
+    let operations = [("tools/list", json!({})), ("prompts/list", json!({}))];
+    let unconfigured = query_stdio(&home, None, &operations);
+    assert_eq!(unconfigured[1]["result"]["tools"], json!([]));
+    assert_eq!(unconfigured[2]["result"]["prompts"], json!([]));
+    let configured = query_stdio(&home, Some(&"64".repeat(32)), &operations);
+    for reply in &configured[1..] {
+        assert_eq!(reply["error"]["code"], -32001);
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("retry")
+        );
+    }
 }

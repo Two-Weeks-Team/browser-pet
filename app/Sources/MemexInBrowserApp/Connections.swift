@@ -1,5 +1,11 @@
 import SwiftUI
 
+protocol ConnectionsCoreClient: Sendable {
+    func admin(_ request: Data, key: Data) async throws -> Data
+}
+
+extension CoreClient: ConnectionsCoreClient {}
+
 @MainActor
 final class ConnectionsModel: ObservableObject {
     struct Record: Identifiable, Decodable {
@@ -19,8 +25,14 @@ final class ConnectionsModel: ObservableObject {
         let client: String
         let destination: String
         let tool: String
-        let payloadText: String
         let payloadSha256: String
+    }
+
+    struct PreviewDetail: Decodable {
+        let type: String
+        let id: String
+        let payloadSha256: String
+        let payloadText: String
     }
 
     struct Exposure: Identifiable, Decodable {
@@ -60,6 +72,8 @@ final class ConnectionsModel: ObservableObject {
     @Published private(set) var clients: [Client] = []
     @Published private(set) var records: [Record] = []
     @Published private(set) var previews: [Preview] = []
+    @Published private(set) var openedPreview: PreviewDetail?
+    @Published private(set) var settingsAvailable = false
     @Published private(set) var exposures: [Exposure] = []
     @Published private(set) var token: String?
     @Published private(set) var issue: String?
@@ -67,11 +81,11 @@ final class ConnectionsModel: ObservableObject {
     @Published private(set) var revealed: RevealedRecord?
     @Published private(set) var message: String?
 
-    private let client: CoreClient
+    private let client: any ConnectionsCoreClient
     private let adminKey: Data?
     private var polling = false
 
-    init(client: CoreClient, adminKey: Data?) {
+    init(client: any ConnectionsCoreClient, adminKey: Data?) {
         self.client = client
         self.adminKey = adminKey
     }
@@ -94,15 +108,20 @@ final class ConnectionsModel: ObservableObject {
         return reply
     }
 
-    func refresh() async {
+    @discardableResult
+    func refresh() async -> Bool {
         do {
             let settings = try await send(["type": "mcp_settings"], expecting: "mcp_settings")
+            let log = try await send(["type": "mcp_log"], expecting: "mcp_log")
             clients = settings.clients ?? []
             records = settings.records ?? []
-            exposures = try await send(["type": "mcp_log"], expecting: "mcp_log").calls ?? []
+            exposures = log.calls ?? []
+            settingsAvailable = true
             issue = nil
+            return true
         } catch {
             issue = "AI 연결 설정을 읽을 수 없어요."
+            return false
         }
     }
 
@@ -110,8 +129,25 @@ final class ConnectionsModel: ObservableObject {
         guard !polling else { return }
         polling = true
         defer { polling = false }
-        let reply = try? await send(["type": "mcp_pending"], expecting: "mcp_pending")
-        previews = reply?.requests ?? []
+        guard let reply = try? await send(["type": "mcp_pending"], expecting: "mcp_pending") else { return }
+        previews = reply.requests ?? []
+        if let openedPreview, !previews.contains(where: { $0.id == openedPreview.id }) {
+            self.openedPreview = nil
+        }
+    }
+
+    func openPreview(_ preview: Preview) async {
+        openedPreview = nil
+        do {
+            let data = try await request(["type": "mcp_pending_detail", "id": preview.id])
+            let detail = try decode(PreviewDetail.self, from: data)
+            guard detail.type == "mcp_pending_detail", detail.id == preview.id,
+                  detail.payloadSha256 == preview.payloadSha256,
+                  previews.contains(where: { $0.id == preview.id }) else { return }
+            openedPreview = detail
+        } catch {
+            issue = "전송 내용이 바뀌었거나 만료됐어요."
+        }
     }
 
     func add(name: String, destination: String, external: Bool, tools: Set<String>, records: Set<String>) async {
@@ -140,6 +176,10 @@ final class ConnectionsModel: ObservableObject {
     }
 
     func decide(_ preview: Preview, approved: Bool) async {
+        if approved {
+            guard let openedPreview, openedPreview.id == preview.id,
+                  openedPreview.payloadSha256 == preview.payloadSha256 else { return }
+        }
         do {
             _ = try await send([
                 "type": "mcp_decide", "id": preview.id, "decision": approved ? "approve" : "cancel",
@@ -163,19 +203,22 @@ final class ConnectionsModel: ObservableObject {
         }
     }
 
-    func submitHandoff(confirmed: Bool) async {
-        guard let handoff else { return }
+    func submitHandoff(_ selected: Handoff, confirmed: Bool) async {
+        guard handoff?.id == selected.id else {
+            issue = "질문 미리보기가 바뀌었거나 만료됐어요."
+            return
+        }
         do {
             _ = try await send([
-                "type": "mcp_handoff_decide", "id": handoff.id, "grant_id": handoff.grantId,
-                "question": handoff.question, "destination": handoff.destination,
-                "payload_sha256": handoff.payloadSha256, "decision": confirmed ? "approve" : "cancel"
+                "type": "mcp_handoff_decide", "id": selected.id, "grant_id": selected.grantId,
+                "question": selected.question, "destination": selected.destination,
+                "payload_sha256": selected.payloadSha256, "decision": confirmed ? "approve" : "cancel"
             ], expecting: confirmed ? "mcp_handoff_queued" : "mcp_handoff_cancelled")
             message = confirmed ? "선택한 클라이언트가 질문을 한 번 가져갈 수 있어요." : "질문 전송을 취소했어요."
         } catch {
             issue = "질문 미리보기가 바뀌었거나 만료됐어요."
         }
-        self.handoff = nil
+        if handoff?.id == selected.id { handoff = nil }
     }
 
     func reveal(_ id: String, in exposure: Exposure) async {
@@ -213,15 +256,22 @@ struct ConnectionsView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("대상 \(preview.destination)")
                             Text(preview.tool).font(.caption)
-                            ScrollView {
-                                Text(verbatim: preview.payloadText)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }.frame(maxHeight: 180)
+                            let detail = model.openedPreview
+                            if let detail, detail.id == preview.id {
+                                ScrollView {
+                                    Text(verbatim: detail.payloadText)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }.frame(maxHeight: 180)
+                            }
                             HStack {
                                 Button("취소") { Task { await model.decide(preview, approved: false) } }
-                                Button("이 내용 전송") { Task { await model.decide(preview, approved: true) } }
+                                if detail?.id == preview.id {
+                                    Button("이 내용 전송") { Task { await model.decide(preview, approved: true) } }
+                                } else {
+                                    Button("전송 내용 확인") { Task { await model.openPreview(preview) } }
+                                }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -236,7 +286,7 @@ struct ConnectionsView: View {
                                 Button("접근 해제") { Task { await model.revoke(client) } }
                             }
                         }
-                        if model.clients.isEmpty { Text("활성 연결이 없어요.") }
+                        if model.settingsAvailable && model.clients.isEmpty { Text("활성 연결이 없어요.") }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !model.clients.isEmpty {
@@ -256,8 +306,8 @@ struct ConnectionsView: View {
                                 Text("대상 \(handoff.destination)")
                                 Text(verbatim: handoff.question).textSelection(.enabled)
                                 HStack {
-                                    Button("질문 전송 취소") { Task { await model.submitHandoff(confirmed: false) } }
-                                    Button("이 질문 넘기기") { Task { await model.submitHandoff(confirmed: true) } }
+                                    Button("질문 전송 취소") { Task { await model.submitHandoff(handoff, confirmed: false) } }
+                                    Button("이 질문 넘기기") { Task { await model.submitHandoff(handoff, confirmed: true) } }
                                 }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -313,7 +363,12 @@ struct ConnectionsView: View {
             }.padding(16)
         }
         .frame(minWidth: 500, minHeight: 380)
-        .task { await model.refresh() }
+        .task {
+            while !Task.isCancelled {
+                if await model.refresh() { break }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     private func contains(_ value: String, in values: Binding<Set<String>>) -> Binding<Bool> {

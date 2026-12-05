@@ -318,6 +318,7 @@ fn session(mut stream: UnixStream, core: &Mutex<Core>) -> io::Result<()> {
                             }
                             Some("validation_stop") => {
                                 let id = request["run_id"].as_str()?.parse::<Uuid>().ok()?;
+                                validation::replay(memory.writer(), home, id).ok()?;
                                 let run = validation::record(memory.connection(), &id.to_string())
                                     .ok()??;
                                 if run["state"] != "running" {

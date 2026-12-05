@@ -120,8 +120,11 @@ struct MemexInBrowserApp: App {
     @StateObject private var model = AppModel()
 
     var body: some Scene {
-        MenuBarExtra("Memex in Browser", systemImage: "cat") {
+        MenuBarExtra {
             MenuContent(model: model, connections: model.connections)
+        } label: {
+            Image(nsImage: MemexMenuBarIcon.image)
+                .accessibilityLabel("Memex in Browser")
         }
         Window("AI 연결", id: "connections") {
             ConnectionsView(model: model.connections)

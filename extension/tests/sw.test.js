@@ -239,6 +239,10 @@ test("approved page actions recheck the exact URL of the open source", async () 
     const cancelled = await preview(action);
     assert.equal((await confirm(cancelled.ticket, false)).reason, "not_approved");
     assert.equal((await preview({ ...action, url: "http://127.0.0.1/private" })).reason, "excluded");
+
+    const excluded = await preview(action);
+    currentUrl = `${url}#access_token=synthetic`;
+    assert.equal((await confirm(excluded.ticket, true)).reason, "excluded");
     assert.equal(sent.length, 1);
   } finally {
     sw.done();

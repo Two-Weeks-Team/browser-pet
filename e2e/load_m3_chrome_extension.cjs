@@ -4,11 +4,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 
-const [profileArg, extensionArg, mode, ready] = process.argv.slice(2);
-if (!profileArg || !extensionArg) throw new Error("usage: node load_m3_chrome_extension.cjs PROFILE EXTENSION");
+const [profileArg, extensionArg, rootArg, mode, ready] = process.argv.slice(2);
+if (!profileArg || !extensionArg || !rootArg) throw new Error("usage: node load_m3_chrome_extension.cjs PROFILE EXTENSION QA_ROOT");
 const profile = fs.realpathSync(profileArg);
 const extension = fs.realpathSync(extensionArg);
-if (!fs.existsSync(path.join(path.dirname(profile), ".memex-validation"))
+const root = fs.realpathSync(rootArg);
+const relative = path.relative(root, profile);
+if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+    || !fs.lstatSync(path.join(root, ".memex-validation"), { throwIfNoEntry: false })?.isFile()
     || !fs.existsSync(path.join(profile, "NativeMessagingHosts", "dev.memexinbrowser.relay.json"))) {
   throw new Error("Expected a closed, registered Chrome QA profile");
 }

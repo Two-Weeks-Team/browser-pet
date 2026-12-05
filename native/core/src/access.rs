@@ -1,4 +1,4 @@
-use crate::{store::keyword_expression, topics, validation, wiki};
+use crate::{store::keyword_expression, topics, validation, wiki, wire::OUTBOUND_LIMIT};
 use chrono::{SecondsFormat, Utc};
 use hmac::digest::CtOutput;
 use mib_reading_rules::capture_allowed;
@@ -121,15 +121,30 @@ struct Pending {
 
 impl Approvals {
     fn preview(&self) -> Value {
-        let requests: Vec<_> = self.requests.iter()
-            .filter(|(_, pending)| pending.decision.is_none() && pending.until > Instant::now())
-            .map(|(id, pending)| json!({
-                "id":id, "client":pending.client_name, "destination":pending.destination,
-                "tool":pending.tool, "payload":pending.result.payload, "payload_sha256":pending.digest,
-                "payload_text":pending.result.payload.to_string()
-            }))
+        let now = Instant::now();
+        let requests: Vec<_> = self
+            .requests
+            .iter()
+            .filter(|(_, pending)| pending.decision.is_none() && pending.until > now)
+            .map(|(id, pending)| {
+                json!({
+                    "id":id, "client":pending.client_name, "destination":pending.destination,
+                    "tool":pending.tool, "payload_sha256":pending.digest
+                })
+            })
             .collect();
-        json!({"type":"mcp_pending","requests":requests})
+        bounded_preview(json!({"type":"mcp_pending","requests":requests}))
+    }
+
+    fn detail(&self, id: &str) -> Value {
+        let Some(pending) = self
+            .requests
+            .get(id)
+            .filter(|pending| pending.decision.is_none() && pending.until > Instant::now())
+        else {
+            return error("approval_not_available");
+        };
+        bounded_preview(preview_detail(id, pending))
     }
 
     fn decide(&mut self, request: &Value) -> Value {
@@ -160,32 +175,35 @@ impl Approvals {
         tool: &str,
         arguments: &Value,
         result: ResultWithRecords,
-    ) -> Option<Value> {
+    ) -> Result<Value, &'static str> {
+        let now = Instant::now();
+        self.requests.retain(|_, pending| pending.until > now);
         if self.requests.len() >= 12
             || self
                 .requests
                 .values()
                 .any(|request| request.grant_id == grant.id)
         {
-            return None;
+            return Err("approval_busy");
         }
         let id = Uuid::new_v4().to_string();
         let digest = payload_digest(&result.payload);
-        self.requests.insert(
-            id.clone(),
-            Pending {
-                grant_id: grant.id.clone(),
-                client_name: grant.client_name.clone(),
-                destination: grant.destination.clone(),
-                tool: tool.to_owned(),
-                arguments: arguments.clone(),
-                result,
-                digest,
-                until: Instant::now() + APPROVAL_LIFETIME,
-                decision: None,
-            },
-        );
-        Some(json!({"type":"mcp_await","id":id}))
+        let pending = Pending {
+            grant_id: grant.id.clone(),
+            client_name: grant.client_name.clone(),
+            destination: grant.destination.clone(),
+            tool: tool.to_owned(),
+            arguments: arguments.clone(),
+            result,
+            digest,
+            until: now + APPROVAL_LIFETIME,
+            decision: None,
+        };
+        if preview_detail(&id, &pending).to_string().len() > OUTBOUND_LIMIT {
+            return Err("result_too_large");
+        }
+        self.requests.insert(id.clone(), pending);
+        Ok(json!({"type":"mcp_await","id":id}))
     }
 
     pub fn finish(
@@ -197,7 +215,13 @@ impl Approvals {
         let Some(pending) = self.requests.get(id) else {
             return Ok(Some(error("approval_not_available")));
         };
-        let current = grant(db, token)?;
+        let current = match grant(db, token) {
+            Ok(current) => current,
+            Err(error) => {
+                self.requests.remove(id);
+                return Err(error);
+            }
+        };
         let allowed = current.as_ref().is_some_and(|grant| {
             grant.id == pending.grant_id
                 && !grant.revoked
@@ -238,6 +262,21 @@ impl Approvals {
         };
         log(db, &current, &pending.tool, outcome, None)?;
         Ok(Some(error(outcome)))
+    }
+}
+
+fn preview_detail(id: &str, pending: &Pending) -> Value {
+    json!({
+        "type":"mcp_pending_detail", "id":id, "payload_sha256":pending.digest,
+        "payload_text":pending.result.payload.to_string()
+    })
+}
+
+fn bounded_preview(response: Value) -> Value {
+    if response.to_string().len() <= OUTBOUND_LIMIT {
+        response
+    } else {
+        error("result_too_large")
     }
 }
 
@@ -355,6 +394,9 @@ pub fn admin(
 ) -> rusqlite::Result<Value> {
     match request["type"].as_str() {
         Some("mcp_pending") => Ok(approvals.preview()),
+        Some("mcp_pending_detail") => {
+            Ok(approvals.detail(request["id"].as_str().unwrap_or_default()))
+        }
         Some("mcp_decide") => Ok(approvals.decide(request)),
         Some("mcp_settings") => settings(db),
         Some("mcp_handoff_preview" | "mcp_handoff_decide") => handoff_admin(db, approvals, request),
@@ -827,12 +869,113 @@ pub fn client(
         return Ok(error("not_available"));
     };
     if grant.external {
-        if let Some(wait) = approvals.enqueue(&grant, tool, &request["arguments"], result) {
-            return Ok(wait);
-        }
-        log(db, &grant, tool, "approval_busy", None)?;
-        return Ok(error("approval_busy"));
+        return match approvals.enqueue(&grant, tool, &request["arguments"], result) {
+            Ok(wait) => Ok(wait),
+            Err(code) => {
+                log(db, &grant, tool, code, None)?;
+                Ok(error(code))
+            }
+        };
     }
     let id = log(db, &grant, tool, "returned", Some(&result))?;
     Ok(json!({"type":"mcp_result","exposure_id":id,"payload":result.payload}))
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    fn receiver(id: &str) -> Grant {
+        Grant {
+            id: id.into(),
+            tools: ["get_page".to_owned()].into(),
+            external: true,
+            revoked: false,
+            client_name: "Synthetic receiver".into(),
+            destination: "Synthetic transport".into(),
+        }
+    }
+
+    fn fixture(text: String) -> ResultWithRecords {
+        ResultWithRecords {
+            payload: json!({"record":{"body":text}}),
+            ids: vec!["page:1".into()],
+        }
+    }
+
+    #[test]
+    fn pending_lists_an_id_and_exact_digest_without_combining_payloads() {
+        let mut approvals = Approvals::default();
+        let text = "한".repeat(64_000);
+        let mut db = Connection::open_in_memory().unwrap();
+        for id in ["a", "b", "c"] {
+            approvals
+                .enqueue(&receiver(id), "get_page", &json!({}), fixture(text.clone()))
+                .unwrap();
+        }
+        let preview = approvals.preview();
+        let pending = preview["requests"].as_array().unwrap();
+        assert_eq!(pending.len(), 3);
+        assert!(
+            pending
+                .iter()
+                .all(|item| item.get("payload_text").is_none() && item.get("payload").is_none())
+        );
+        assert!(preview.to_string().len() < 10_000);
+        let item = &pending[0];
+        let detail = admin(
+            &mut db,
+            &mut approvals,
+            &json!({"type":"mcp_pending_detail","id":item["id"]}),
+        )
+        .unwrap();
+        let text = detail["payload_text"].as_str().unwrap();
+        assert_eq!(detail["id"], item["id"]);
+        assert_eq!(detail["payload_sha256"], item["payload_sha256"]);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(text)),
+            item["payload_sha256"]
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap()["record"]["body"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            64_000
+        );
+        assert_eq!(
+            approvals.enqueue(
+                &receiver("large"),
+                "get_page",
+                &json!({}),
+                fixture("한".repeat(400_000))
+            ),
+            Err("result_too_large")
+        );
+    }
+
+    #[test]
+    fn polling_errors_and_expired_requests_free_the_approval_slot() {
+        let mut approvals = Approvals::default();
+        let client = receiver("receiver");
+        let db = Connection::open_in_memory().unwrap();
+        let pending = approvals
+            .enqueue(&client, "get_page", &json!({}), fixture("first".into()))
+            .unwrap();
+        let id = pending["id"].as_str().unwrap();
+        assert!(approvals.finish(&db, &"aa".repeat(32), id).is_err());
+        assert!(!approvals.requests.contains_key(id));
+        let pending = approvals
+            .enqueue(&client, "get_page", &json!({}), fixture("second".into()))
+            .unwrap();
+        let id = pending["id"].as_str().unwrap();
+        approvals.requests.get_mut(id).unwrap().until = Instant::now();
+        assert!(
+            approvals
+                .enqueue(&client, "get_page", &json!({}), fixture("third".into()))
+                .is_ok()
+        );
+        assert!(!approvals.requests.contains_key(id));
+    }
 }

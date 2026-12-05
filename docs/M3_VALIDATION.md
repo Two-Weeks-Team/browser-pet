@@ -6,11 +6,11 @@ The 0.5.0 candidate includes a local MCP server, a browser evidence workflow, an
 
 Open **AI 연결** from the Memex menu. Choose the client, where its model runs, the tools it needs, and the records it can read. Configure the client to start `Contents/MacOS/mib-core mcp` from the installed app. Pass `MIB_MCP_TOKEN` from the new grant and `MIB_HOME` if the installed app uses a custom data folder. The server uses standard input and output and connects to the existing app over a local Unix socket. [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
-Clients that run inference outside the Mac require approval for each result. Review the exact payload and destination in **AI 연결**. The same window shows the exposure log, offers access revocation and queues a confirmed question for a chosen client's MCP prompt list. [Memex memory skill](../skills/memex-memory/SKILL.md)
+Clients that run inference outside the Mac require approval for each result. Select **전송 내용 확인** in **AI 연결** to review that request’s exact payload and destination before approving it. The same window shows the exposure log, offers access revocation and queues a confirmed question for a chosen client's MCP prompt list. [Memex memory skill](../skills/memex-memory/SKILL.md)
 
 ## Run a validation plan
 
-Prepare a separate QA directory, such as a new private directory in `/private/tmp`. Create a `.memex-validation` file at its root. Keep the candidate app, data and Chrome profile in that directory. Configure `MIB_APP_PATH`, `MIB_HOME` and `MIB_NATIVE_HOST_DIR` before installation. Set the host directory to `NativeMessagingHosts` inside the QA Chrome profile. Close the QA profile before the runner launches it.
+Prepare a separate QA directory, such as a new private directory in `/private/tmp`. Create a `.memex-validation` file at its root. Keep the candidate app, data and Chrome profile in that directory. Configure `MIB_APP_PATH`, `MIB_HOME` and `MIB_NATIVE_HOST_DIR` before installation. Set the host directory to `NativeMessagingHosts` inside the QA Chrome profile. Close the QA profile before the runner launches it. Each QA root can run one validation at a time. Its native messaging host starts the test app in the background. Launch the candidate app explicitly when you need to inspect its menu or windows.
 
 For manual QA, load the generated `extension` directory in that Chrome profile through Developer mode and **Load unpacked**. The browser lifecycle check loads the extension into its own Chrome Stable QA process on each launch.
 
@@ -40,6 +40,6 @@ The JSON plan records the objective, exact commit and version, absolute workspac
 "$MIB_APP_PATH/Contents/MacOS/mib-core" validation run plan.json --approve EXACT_SHA256_FROM_PREVIEW
 ```
 
-Open **검증 실행** from the candidate app menu to see the current step, elapsed time, result and evidence. Use **실행 중지** to stop the running check and its process group. The CLI alternative is `validation stop RUN_ID`. The journal and evidence stay under `$MIB_HOME/validation/RUN_ID`. Memex imports complete journal entries into its encrypted database and can replay them after restarting.
+Open **검증 실행** from the candidate app menu to see the current step, elapsed time, result and evidence. Use **실행 중지** to stop the running check and its process group. The CLI alternative is `validation stop RUN_ID`. The journal and evidence stay under `$MIB_HOME/validation/RUN_ID`. Memex replays journal entries through the last committed position and reports a run as interrupted if its supervisor exits before saving a terminal result.
 
 An acceptance plan includes all nine named checks. Its timings and corpus sizes should be based on measured representative work. It passes the time requirement when the union of work intervals is at least 120 minutes and the report and proposal are saved within the approved limit of at most 180 minutes. [Acceptance plan](superpowers/plans/2026-12-05-m3-autonomous-use.md)

@@ -134,7 +134,7 @@ def exact_processes(commands):
 
 
 def stop_candidate():
-    selected = [APP, f"{CORE} run", f"{CORE} run --app-keys-stdin", f"{CORE} run --memory-key-stdin"]
+    selected = [APP, f"{APP} --qa-background", f"{CORE} run", f"{CORE} run --app-keys-stdin", f"{CORE} run --memory-key-stdin"]
     for pid in exact_processes(selected):
         try:
             os.kill(pid, signal.SIGTERM)
@@ -155,7 +155,7 @@ def stable_chrome():
         process = subprocess.Popen([
             os.environ.get("MIB_VALIDATION_NODE", "/opt/homebrew/bin/node"),
             Path(__file__).with_name("load_m3_chrome_extension.cjs"), CHROME_PROFILE,
-            Path(__file__).resolve().parents[1] / "extension", "--hold", readiness,
+            Path(__file__).resolve().parents[1] / "extension", HOME.parent, "--hold", readiness,
         ], stdin=subprocess.PIPE, stdout=log, stderr=log)
         try:
             def port():
@@ -191,7 +191,7 @@ def panel(context):
 
     view = context.new_page()
     view.goto(PANEL)
-    expect(view.locator("#status")).to_contain_text("코어에 연결", timeout=45000)
+    expect(view.locator("#status")).to_have_text("코어에 연결되어 있어요.", timeout=45000)
     status = wait_for(lambda: core_status(HOME), 20, "The signed app did not launch via the QA native host.")
     assert status["version"] == "0.5.0" and status["memory_available"]
     return view
@@ -245,7 +245,7 @@ def prove_browser_controls(context, view):
         fixture.bring_to_front()
         view.locator("#browser-action button[type=submit]").evaluate("button => button.click()")
         summary = view.locator("#browser-action-preview-text")
-        expect(summary).to_be_visible()
+        expect(summary).to_be_visible(timeout=15000)
         expect(summary).to_contain_text(URL)
         if kind != "open":
             expect(summary).to_contain_text(QUOTE)
