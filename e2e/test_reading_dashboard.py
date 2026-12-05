@@ -258,7 +258,15 @@ def test_wiki_model_links_original_and_excludes_sensitive_pages(env):
         with ctx.expect_page() as opened:
             links.first.click()
         try:
-            expect(opened.value.get_by_role("heading", name="Park restoration")).to_be_visible()
+            source = opened.value
+            source.bring_to_front()
+            expect(source.get_by_role("heading", name="Park restoration")).to_be_visible()
+            # The document can render before the document-idle content script reports the visible visit.
+            with encrypted(env) as db:
+                assert wait(
+                    lambda: db.execute("SELECT 1 FROM utterance_log WHERE rule='wiki_updated'").fetchone(),
+                    20,
+                ), "The open wiki source should produce a notice before the tab closes."
         finally:
             opened.value.close()
 
